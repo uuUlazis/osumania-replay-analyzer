@@ -12,7 +12,7 @@ add_compile_options(/W4 /utf-8 /EHsc /permissive- /Zc:__cplusplus)
 add_compile_definitions(
     UNICODE _UNICODE
     WIN32_LEAN_AND_MEAN NOMINMAX
-    MANIA_REPLAY_ANALYZER_VERSION="0.1.4")
+    MANIA_REPLAY_ANALYZER_VERSION="0.1.5")
 
 set(MRA_BACKEND ${CMAKE_CURRENT_SOURCE_DIR}/backend)
 set(MRA_GENERATED ${CMAKE_BINARY_DIR}/generated)
@@ -49,6 +49,7 @@ set(MRA_CORE_SOURCES
     ${MRA_BACKEND}/src/mania/analysis.cpp
     ${MRA_BACKEND}/src/mania/accuracy.cpp
     ${MRA_BACKEND}/src/mania/hit_matcher.cpp
+    ${MRA_BACKEND}/src/mania/input_anomaly.cpp
     ${MRA_BACKEND}/src/mania/lazer_matcher.cpp
     ${MRA_BACKEND}/src/mania/score_record.cpp
     ${MRA_BACKEND}/src/mania/source_engine.cpp
@@ -123,10 +124,12 @@ add_custom_target(run_tests
     COMMAND ${CMAKE_BINARY_DIR}/bin/mra_tests_replay_lanes
     COMMAND ${CMAKE_BINARY_DIR}/bin/mra_tests_lazer_format
     COMMAND ${CMAKE_BINARY_DIR}/bin/mra_tests_lazer_scan
+    COMMAND ${CMAKE_BINARY_DIR}/bin/mra_tests_input_anomalies
     DEPENDS mra_tests mra_tests_star_rating mra_tests_replay_lanes
             mra_tests_lazer_format mra_tests_lazer_scan
+            mra_tests_input_anomalies
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
-    COMMENT "Running mra_tests + star_rating + replay_lanes + lazer")
+    COMMENT "Running mra_tests + star_rating + replay_lanes + lazer + input_anomalies")
 
 # ---- I-6 偶数键 lane bit 顺序测试 (同样单独 target, 不动 mra_tests 的 main) ----
 add_executable(mra_tests_replay_lanes
@@ -163,4 +166,11 @@ target_compile_definitions(mra_tests_lazer_e2e PRIVATE
     MRA_LAZER_SAMPLES_JSON="${CMAKE_CURRENT_SOURCE_DIR}/build/tmp_lazer/lazer_samples.json"
     MRA_LAZER_SAMPLE_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/test/sample/lazer")
 set_target_properties(mra_tests_lazer_e2e PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
+
+# ---- 输入异常检索测试 (0.1.5; 单独 target, 不动 mra_tests 的 main) ----
+add_executable(mra_tests_input_anomalies
+    ${MRA_BACKEND}/tests/input_anomaly_tests.cpp)
+target_link_libraries(mra_tests_input_anomalies PRIVATE mra_core)
+set_target_properties(mra_tests_input_anomalies PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)

@@ -24,6 +24,9 @@ interface Props {
     beatmapPath: string;
     audioPath?: string;
   } | null;
+  // 分析是否已载入 (App 的 ready): 控制「异常输入」入口可用性
+  anomalyEnabled: boolean;
+  onOpenAnomalies: () => void;
 }
 
 const REPLAY_FILTERS = [
@@ -71,6 +74,8 @@ export default function FileLoader({
   browserReady,
   onSkinFolder,
   resolvedPaths,
+  anomalyEnabled,
+  onOpenAnomalies,
 }: Props) {
   const [replayPath, setReplayPath] = useState("");
   const [beatmapPath, setBeatmapPath] = useState("");
@@ -612,6 +617,14 @@ export default function FileLoader({
           onClick={() => onLoad(effReplay, effBeatmap, skinFolder, effAudio)}
         >
           {loading ? "分析中…" : "加载分析"}
+        </button>
+        <button
+          className="btn anomaly-entry"
+          disabled={!anomalyEnabled}
+          onClick={onOpenAnomalies}
+          title="检索单列内输入过密的时刻"
+        >
+          异常输入检索
         </button>
       </div>
       {dialogError ? <div className="error-banner">{dialogError}</div> : null}

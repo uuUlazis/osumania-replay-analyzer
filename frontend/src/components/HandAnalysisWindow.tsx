@@ -48,6 +48,12 @@ function SideColumn({ title, side }: { title: string; side: HandSideStats }) {
         <span className="hand-value">{side.acc.toFixed(2)}%</span>
       </div>
       <div className="hand-row">
+        <span className="hand-label">平均偏差</span>
+        <span className="hand-value">
+          {side.hasMean ? fmtSigned3(side.meanMs) : "-"}
+        </span>
+      </div>
+      <div className="hand-row">
         <span className="hand-label">偏差</span>
         <span className="hand-value">
           {side.hasEarly ? fmtSigned3(side.earlyMeanMs) : "-"}

@@ -28,7 +28,7 @@ struct OffsetStats {
     double sd = 0.0;
     double p95 = 0.0;       // 95th percentile of |offset|
     int64_t early = 0;      // offset < 0
-    int64_t late = 0;       // offset > 0
+    int64_t late = 0;       // offset >= 0 (osu!stable: 0 计作晚)
     double earlyMean = 0.0;
     double lateMean = 0.0;
     double min = 0.0;

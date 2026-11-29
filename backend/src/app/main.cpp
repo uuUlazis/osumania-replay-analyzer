@@ -58,7 +58,10 @@ std::wstring exeDirectory() {
 // 2. 经 DXGI 枚举适配器取独显 (专用显存最大且非软件渲染) 的 LUID, 以进程级
 //    环境变量 MRA_GPU_ADAPTER_LUID 传给加载器, 拼成 WebView2 浏览器参数
 //    --use-adapter-luid=<High>-<Low>, 把渲染钉在独显上
-// 3. 结束残留的 msedgewebview2 共享浏览器进程 (偏好只对新进程生效)
+// 3. 清掉**本应用 profile** 的残留 WebView2 浏览器进程 (偏好只对新进程生效)。
+//    这一步在 webview2_shell.cpp 里按 --user-data-dir 精确匹配后执行, 不再像
+//    早期那样在启动时结束系统里所有 msedgewebview2.exe (那会重启其他应用的
+//    会话, 例如 Windows SearchHost)。
 void setGpuPreferenceForKey(const std::wstring& exePath) {
   std::wstring subKey =
       L"Software\\Microsoft\\DirectX\\UserGpuPreferences\\" + exePath;
@@ -133,23 +136,9 @@ void preferDiscreteGpu() {
   else
     ::SetEnvironmentVariableW(L"MRA_GPU_ADAPTER_LUID", nullptr);
 
-  // GPU 偏好只对新启动的进程生效: 结束残留的 WebView2 共享浏览器进程,
-  // 让下次加载时新进程按独显偏好启动 (会短暂重启其他 WebView2 应用的会话)
-  HANDLE snap = ::CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-  if (snap != INVALID_HANDLE_VALUE) {
-    PROCESSENTRY32W pe{};
-    pe.dwSize = sizeof(pe);
-    if (::Process32FirstW(snap, &pe)) {
-      do {
-        if (::lstrcmpiW(pe.szExeFile, L"msedgewebview2.exe") == 0) {
-          HANDLE proc =
-              ::OpenProcess(PROCESS_TERMINATE, FALSE, pe.th32ProcessID);
-          if (proc) { ::TerminateProcess(proc, 0); ::CloseHandle(proc); }
-        }
-      } while (::Process32NextW(snap, &pe));
-    }
-    ::CloseHandle(snap);
-  }
+  // 残留 WebView2 浏览器进程的清理已移到 webview2_shell.cpp: 只结束命令行
+  // 的 --user-data-dir 指向本应用 profile 的进程, 不再波及系统里其他 WebView2
+  // 应用 (SearchHost 等) 的会话。
 }
 
 }  // namespace

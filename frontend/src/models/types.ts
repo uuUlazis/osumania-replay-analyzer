@@ -456,7 +456,10 @@ export interface HandSideStats {
   acc: number;
   earlyMeanMs: number;
   lateMeanMs: number;
+  // 有符号平均偏移 (与总览/选段同口径, 不取绝对值)
+  meanMs: number;
   // 无样本 (该侧 offset 均值为空) 标记: false ⇒ 前端显示 -
+  hasMean: boolean;
   hasEarly: boolean;
   hasLate: boolean;
 }
@@ -467,6 +470,22 @@ export interface HandAnalysisResponse {
   profile: "v1" | "v2";
   left: HandSideStats;
   right: HandSideStats;
+}
+// ---- 输入异常检索 (GET /api/analysis/{sid}/input-anomalies) ----
+// 单列内相邻两次事件的间隔异常: rapid = 连击 (同种事件相邻过密),
+// disconnect = 断触 (异种事件相邻过密), rewind = 时间回退 (间隔为负)。
+// column 为 0 起始列索引 (界面显示 +1); rows 已按 firstEventMs 升序。
+export interface InputAnomalyRow {
+  column: number;
+  intervalMs: number;
+  firstEventMs: number;
+  type: "rapid" | "disconnect" | "rewind";
+}
+export interface InputAnomalyResponse {
+  threshold: number;
+  total: number;
+  counts: { rapid: number; disconnect: number; rewind: number };
+  rows: InputAnomalyRow[];
 }
 
 export const KEY_MOD_NAMES: [number, string][] = [

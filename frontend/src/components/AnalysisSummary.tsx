@@ -138,8 +138,9 @@ export default function AnalysisSummary({
             </div>
           </div>
           <div className="stat">
-            <div className="label">平均|偏移|</div>
-            <div className="value">{a.offsets.meanAbs.toFixed(1)} ms</div>
+            {/* 与选段分析的「平均偏移」同口径: 有符号均值 (不再取绝对值) */}
+            <div className="label">平均偏移</div>
+            <div className="value">{fmtMs(a.offsets.mean)} ms</div>
           </div>
           <div className="stat">
             <div className="label">打早平均 ({a.offsets.early})</div>

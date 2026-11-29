@@ -9,6 +9,7 @@
 #include "lazer/lazer_scan.h"
 #include "mania/analysis.h"
 #include "mania/hit_matcher.h"
+#include "mania/input_anomaly.h"
 #include "mania/judgement.h"
 #include "mania/lazer_matcher.h"
 // SR 算法模块 (officialSR / SrrStarRating, 独立并行产出)。__has_include 让
@@ -48,6 +49,7 @@
 #include <filesystem>
 #include <fstream>
 #include <optional>
+#include <map>
 #include <set>
 #include <utility>
 
@@ -316,6 +318,10 @@ struct HandStats {
     // 打早/打晚平均 (符号保留, 打早为负): 各侧只对各自样本求均值, offset=0 不计
     // (用户定案 1A/2A/3B); 无样本保持 0, 由 hasEarly/hasLate 区分前端显示 -
     double earlyMeanMs = 0.0, lateMeanMs = 0.0;
+    // 有符号平均偏移 (与总览/选段的「平均偏移」同口径: 全部非 miss 偏移样本,
+    // 含 0, 不取绝对值); 无样本保持 0, 由 hasMean 区分前端显示 -
+    double meanMs = 0.0;
+    bool hasMean = false;
     bool hasEarly = false, hasLate = false;
 };
 
@@ -345,6 +351,8 @@ json handStatsJson(const HandStats& h) {
         {"acc", std::round(h.acc * 100.0) / 100.0},
         {"earlyMeanMs", std::round(h.earlyMeanMs * 1000.0) / 1000.0},
         {"lateMeanMs", std::round(h.lateMeanMs * 1000.0) / 1000.0},
+        {"meanMs", std::round(h.meanMs * 1000.0) / 1000.0},
+        {"hasMean", h.hasMean},
         {"hasEarly", h.hasEarly},
         {"hasLate", h.hasLate}};
 }
@@ -382,7 +390,7 @@ HandStats analyzeHand(const MatchResult& match, int keyCount, bool leftHand,
         return centerToLeft;  // odd key count: center column is assignable
     };
 
-    auto consider = [&](const HitEvent& ev, int64_t timeMs, bool withOffset) {
+    auto consider = [&](const HitEvent& ev, int64_t timeMs) {
         if (ev.column < 0 || ev.column >= keyCount) return;
         if (isLeft(ev.column) != leftHand) return;  // 只统计本手 (leftHand 由调用方给出)
         if (hasRange && (timeMs < startMs || timeMs >= endMs)) return;
@@ -390,18 +398,43 @@ HandStats analyzeHand(const MatchResult& match, int keyCount, bool leftHand,
         handBucketAdd(out.counts, r);  // miss 进 acc 分母 (权重 0)
         if (r == HitResult::Miss) return;
         ++out.n;
-        if (withOffset && ev.offsetMs) offsets.push_back(*ev.offsetMs);
     };
 
     for (const HitEvent& ev : match.events) {
-        if (ev.phase == HitPhase::NoteHead) consider(ev, ev.objectTimeMs, true);
-        // V2: LN 头是独立判定 (与总览/选段 counts 同口径); 不采头判偏移样本
+        if (ev.phase == HitPhase::NoteHead) consider(ev, ev.objectTimeMs);
+        // V2: LN 头是独立判定 (与总览/选段 counts 同口径)
         else if (v2Profile && ev.phase == HitPhase::HoldHead)
-            consider(ev, ev.objectTimeMs, false);
+            consider(ev, ev.objectTimeMs);
     }
     for (const HoldJudgement& h : match.holds) {
         if (!seenHolds.insert(h.tail.objectIndex).second) continue;
-        consider(h.tail, h.tail.objectTimeMs, true);
+        consider(h.tail, h.tail.objectTimeMs);
+    }
+    // 偏移样本: osu!stable 的 Score.HitErrors 口径 (与总览/选段同一套) ——
+    // 头样本 = note / LN 头按下的 (now - StartTime), 尾样本 = LN 首次松开的
+    // (releaseTime - EndTime); miss 不采样, 尾样本按 objectIndex 去重。
+    for (const HitEvent& ev : match.events) {
+        if (ev.phase == HitPhase::HoldTail) continue;
+        if (ev.judgement == HitResult::Miss) continue;
+        if (ev.column < 0 || ev.column >= keyCount) continue;
+        if (isLeft(ev.column) != leftHand) continue;
+        if (hasRange && (ev.objectTimeMs < startMs || ev.objectTimeMs >= endMs))
+            continue;
+        if (ev.offsetMs) offsets.push_back(*ev.offsetMs);
+    }
+    std::map<int, const HoldJudgement*> handHoldByObj;
+    for (const HoldJudgement& h : match.holds)
+        handHoldByObj[h.tail.objectIndex] = &h;
+    for (const auto& [oid, hp] : handHoldByObj) {
+        (void)oid;
+        const HitEvent& tail = hp->tail;
+        if (tail.judgement == HitResult::Miss) continue;
+        if (tail.column < 0 || tail.column >= keyCount) continue;
+        if (isLeft(tail.column) != leftHand) continue;
+        if (hasRange &&
+            (tail.objectTimeMs < startMs || tail.objectTimeMs >= endMs))
+            continue;
+        if (tail.offsetMs) offsets.push_back(*tail.offsetMs);
     }
 
     if (out.n + out.counts.miss > 0) {
@@ -419,9 +452,17 @@ HandStats analyzeHand(const MatchResult& match, int keyCount, bool leftHand,
                          : AccuracyProfile::LegacyScoreV1);
         double earlySum = 0.0, lateSum = 0.0;
         int64_t earlyN = 0, lateN = 0;
+        // osu!stable 口径 (Obf012941): <0 = early, >=0 = late (0 计入晚)。
         for (double v : offsets) {
             if (v < 0.0) { earlySum += v; ++earlyN; }
-            else if (v > 0.0) { lateSum += v; ++lateN; }
+            else { lateSum += v; ++lateN; }
+        }
+        // 有符号平均偏移: 与总览/选段一致, 对全部偏移样本(含 0)求均值, 不取绝对值。
+        if (!offsets.empty()) {
+            double sum = 0.0;
+            for (double v : offsets) sum += v;
+            out.hasMean = true;
+            out.meanMs = sum / static_cast<double>(offsets.size());
         }
         if (earlyN > 0) {
             out.hasEarly = true;
@@ -2060,6 +2101,41 @@ void ApiServer::registerRoutes(httplib::Server& svr) {
             arr.push_back(std::move(j));
         }
         res.set_content(okResponse(json{{"holds", std::move(arr)}}).dump(),
+                        "application/json");
+    });
+
+    // ---- Input anomalies (0.1.5): 连击 / 断触 / 时间回退 ----
+    // 纯展示用的输入诊断: 只读 frames + keyCount, 不参与判定与统计。每列一条
+    // 输入事件流 (按下/松开), 相邻两次事件配对判定; threshold 缺省 20 且所有
+    // 事件共用, 非整数或不在 0..100 => 400 INVALID_THRESHOLD。
+    // type: rapid | disconnect | rewind。
+    svr.Get(R"(/api/analysis/([^/]+)/input-anomalies)",
+            [](const httplib::Request& req, httplib::Response& res) {
+        ReplaySession s;
+        if (!SessionStore::instance().get(req.matches[1], s))
+            return sendError(req, res, 404, "SESSION_NOT_FOUND", "unknown session id");
+        int threshold = 20;
+        if (req.has_param("threshold") &&
+            !parseInputAnomalyThreshold(req.get_param_value("threshold"),
+                                        threshold))
+            return sendError(req, res, 400, "INVALID_THRESHOLD",
+                             "threshold must be an integer between 0 and 100");
+        const InputAnomalyScan scan =
+            scanInputAnomalies(s.frames, s.keyCount, threshold);
+        json rows = json::array();
+        for (const InputAnomaly& row : scan.rows)
+            rows.push_back(json{{"column", row.column},
+                                {"intervalMs", row.intervalMs},
+                                {"firstEventMs", row.firstEventMs},
+                                {"type", inputAnomalyTypeName(row.type)}});
+        res.set_content(okResponse(json{{"threshold", threshold},
+                                        {"total", scan.rows.size()},
+                                        {"counts", json{{"rapid", scan.rapidCount},
+                                                        {"disconnect",
+                                                         scan.disconnectCount},
+                                                        {"rewind", scan.rewindCount}}},
+                                        {"rows", std::move(rows)}})
+                            .dump(),
                         "application/json");
     });
 

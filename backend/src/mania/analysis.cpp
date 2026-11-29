@@ -31,8 +31,9 @@ OffsetStats computeOffsetStats(const std::vector<double>& offsets) {
         sumAbs += std::abs(v);
         s.min = std::min(s.min, v);
         s.max = std::max(s.max, v);
+        // osu!stable 口径 (Obf012941): <0 = early, >=0 = late —— 0 计入晚。
         if (v < 0) ++s.early;
-        else if (v > 0) ++s.late;
+        else ++s.late;
     }
     s.mean = sum / static_cast<double>(s.count);
     s.meanAbs = sumAbs / static_cast<double>(s.count);
@@ -49,8 +50,9 @@ OffsetStats computeOffsetStats(const std::vector<double>& offsets) {
     s.p95 = percentileAbs(offsets, 0.95);
     std::vector<double> earlyV, lateV;
     for (double v : offsets) {
+        // osu!stable 口径: early = <0; late = >=0 (0 计入晚, 且参与晚均值)。
         if (v < 0) earlyV.push_back(v);
-        else if (v > 0) lateV.push_back(v);
+        else lateV.push_back(v);
     }
     // Early/late means computed inline (recursing here would loop forever:
     // a negative-only subset always yields a negative-only subset).
@@ -92,8 +94,26 @@ std::vector<double> headOffsets(const std::vector<HitEvent>& events) {
     return out;
 }
 
-std::vector<ColumnStats> perColumnStats(const std::vector<HitEvent>& events,
-                                        int keyCount) {
+// osu!stable 的偏移样本集 (Score.HitErrors): 每次有效输入判定各一条 ——
+//   * note / LN 头按下 -> now - StartTime (即 headOffsets 里的头样本)
+//   * LN 首次松开     -> releaseTime - EndTime (尾偏移, 来自 holds[].tail)
+// miss 不采样; 同一个 LN 只有一个尾样本 (holdByObj 去重)。0 也保留 (计入 late)。
+std::vector<double> stableOffsetSamples(
+    const std::vector<HitEvent>& events,
+    const std::map<int, const HoldJudgement*>& holdByObj) {
+    std::vector<double> out = headOffsets(events);
+    for (const auto& [oid, hp] : holdByObj) {
+        (void)oid;
+        const HitEvent& tail = hp->tail;
+        if (tail.judgement == HitResult::Miss) continue;
+        if (tail.offsetMs) out.push_back(*tail.offsetMs);
+    }
+    return out;
+}
+
+std::vector<ColumnStats> perColumnStats(
+    const std::vector<HitEvent>& events, int keyCount,
+    const std::map<int, const HoldJudgement*>& holdByObj) {
     std::vector<ColumnStats> cols(static_cast<size_t>(keyCount));
     for (int i = 0; i < keyCount; ++i) cols[static_cast<size_t>(i)].column = i;
     std::vector<std::vector<double>> offs(static_cast<size_t>(keyCount));
@@ -105,6 +125,15 @@ std::vector<ColumnStats> perColumnStats(const std::vector<HitEvent>& events,
         if (ev.phase != HitPhase::HoldTail && ev.judgement != HitResult::Miss &&
             ev.offsetMs)
             offs[static_cast<size_t>(ev.column)].push_back(*ev.offsetMs);
+    }
+    // LN 尾偏移样本 (osu!stable 同口径): 去重后的每个 hold 一条。
+    for (const auto& [oid, hp] : holdByObj) {
+        (void)oid;
+        const HitEvent& tail = hp->tail;
+        if (tail.judgement == HitResult::Miss) continue;
+        if (!tail.offsetMs) continue;
+        if (tail.column < 0 || tail.column >= keyCount) continue;
+        offs[static_cast<size_t>(tail.column)].push_back(*tail.offsetMs);
     }
     for (int i = 0; i < keyCount; ++i)
         cols[static_cast<size_t>(i)].offsets =
@@ -213,7 +242,9 @@ GlobalAnalysis analyzeMatch(const MatchResult& match, int keyCount) {
     }
     accumulateCounts(g.headCounts, heads, &g.firstEventTimeMs,
                      &g.lastEventTimeMs);
-    g.offsets = computeOffsetStats(headOffsets(match.events));
+    const std::vector<double> offsetSamples =
+        stableOffsetSamples(match.events, holdByObj);
+    g.offsets = computeOffsetStats(offsetSamples);
     std::vector<double> tailOffs;
     for (const auto& h : match.holds) {
         if (h.tail.judgement != HitResult::Miss && h.tail.offsetMs &&
@@ -237,8 +268,8 @@ GlobalAnalysis analyzeMatch(const MatchResult& match, int keyCount) {
         accuracyPercent(g.stableCounts, AccuracyProfile::LegacyScoreV1);
     g.stableAccuracyV2 =
         accuracyPercent(g.stableCounts, AccuracyProfile::LegacyScoreV2);
-    g.histogram = buildHistogram(headOffsets(match.events), 5.0, -100, 100);
-    g.perColumn = perColumnStats(match.events, keyCount);
+    g.histogram = buildHistogram(offsetSamples, 5.0, -100, 100);
+    g.perColumn = perColumnStats(match.events, keyCount, holdByObj);
     for (const auto& [oi, hp] : holdByObj) {
         (void)oi;
         if (hp->tail.column < 0 || hp->tail.column >= keyCount) continue;
@@ -289,10 +320,27 @@ SegmentAnalysis analyzeSegment(const MatchResult& match, int keyCount,
         headsOnly.push_back(ev);
     }
     accumulateCounts(seg.headCounts, headsOnly, nullptr, nullptr);
+    // osu!stable 偏移样本集: 头样本 (note / LN 头按下) + LN 尾偏移 (首次松开),
+    // 尾样本按 objectIndex 去重, 且只取落在窗口内的尾。
+    std::map<int, const HoldJudgement*> segHoldByObj;
+    for (const HoldJudgement& hld : match.holds)
+        segHoldByObj[hld.tail.objectIndex] = &hld;
+    std::map<int, const HoldJudgement*> segTailsInRange;
+    for (const auto& [oid, hp] : segHoldByObj) {
+        if (hp->tail.objectTimeMs < startMs || hp->tail.objectTimeMs >= endMs)
+            continue;
+        segTailsInRange[oid] = hp;
+    }
     std::vector<double> offs;
     for (const HitEvent& ev : headsOnly) {
         if (ev.judgement == HitResult::Miss) continue;
         if (ev.offsetMs) offs.push_back(*ev.offsetMs);
+    }
+    for (const auto& [oid, hp] : segTailsInRange) {
+        (void)oid;
+        const HitEvent& tail = hp->tail;
+        if (tail.judgement == HitResult::Miss) continue;
+        if (tail.offsetMs) offs.push_back(*tail.offsetMs);
     }
     seg.offsets = computeOffsetStats(offs);
     seg.accuracyV1 = accuracyPercent(seg.counts, AccuracyProfile::LegacyScoreV1);
@@ -312,7 +360,7 @@ SegmentAnalysis analyzeSegment(const MatchResult& match, int keyCount,
         accuracyPercent(seg.stableCounts, AccuracyProfile::LegacyScoreV1);
     seg.stableAccuracyV2 =
         accuracyPercent(seg.stableCounts, AccuracyProfile::LegacyScoreV2);
-    seg.perColumn = perColumnStats(inRange, keyCount);
+    seg.perColumn = perColumnStats(inRange, keyCount, segTailsInRange);
     for (const HoldJudgement& hld : match.holds) {
         if (hld.tail.objectTimeMs < startMs ||
             hld.tail.objectTimeMs >= endMs)

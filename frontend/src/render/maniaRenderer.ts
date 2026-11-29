@@ -12,7 +12,7 @@
 // 保留的既定 UI 决定 (不回改, 见各处注释): StageLeft/Right 侧板不画; ScoreV2 尾端
 // 判定色带不画 (只描边); 缺元素彩色回退块保留; lightingN/L additive 近似保留 (D19);
 // 命中后的音符不隐藏/不变灰 (回放分析器要看得见全部物件 — stable 是 gameplay 行为)。
-import type { ManiaObject } from "../models/types";
+import type { ManiaObject, ReplayFrameDto } from "../models/types";
 import { JUDGEMENT_BY_HIT, JUDGEMENT_COLORS } from "../models/types";
 import {
   buildScrollSegments,
@@ -56,6 +56,8 @@ export interface DrawOptions {
   lazerMode?: boolean;
   // replay input/judgement overlay (dotted column guides + coloured ticks)
   showInputJudges?: boolean;
+  // 空按输入 (emptyPressesOf 预算): overlay 里按 miss 红线画在真实按下时刻
+  emptyPresses?: EmptyPress[];
   // 仅显示判定: 停止一切皮肤贴图绘制 (音符/LN/键/侧板/底框/灯光), 只保留
   // 列底/列线/判定线与判定 overlay (调用方保证此时 overlay 强制开启)。
   judgementOnly?: boolean;
@@ -99,6 +101,56 @@ function eventIndexOf(events: RenderEvents[]): EventIndex {
   const idx = { headByObject, tailByObject, byObjectTime, byDisplayTime };
   eventIndexCache.set(events, idx);
   return idx;
+}
+
+// ---- 空按 (2026-11-19 用户定案): 按下沿落不进任何判定窗的输入 ----
+// 语义 = 引擎 unmatchedPressCallback (source_engine.cpp 第二趟 consumed==0 的
+// 按下沿): 没有任何物件消费这次按下 ⇒ 它不出现在任何判定事件的 actualTimeMs
+// 上 (被物件消费的按下, 包括被消费但出窗、物件事后 MISS 的按下, 都会以某条
+// 事件的 actualTimeMs 出现并已有判定 tick, 不重复画)。前端就地重算: 回放帧
+// 按下沿 ⊄ 事件 actualTimeMs 集合。双 WeakMap 缓存 (frames × events), 会话内
+// 只算一次。
+export interface EmptyPress {
+  column: number;
+  timeMs: number;
+}
+const pressEdgesCache = new WeakMap<ReplayFrameDto[], EmptyPress[]>();
+const emptyPressCache = new WeakMap<
+  ReplayFrameDto[],
+  WeakMap<object, EmptyPress[]>
+>();
+export function emptyPressesOf(
+  frames: ReplayFrameDto[],
+  events: RenderEvents[],
+  keyCount: number,
+): EmptyPress[] {
+  let byEvents = emptyPressCache.get(frames);
+  if (!byEvents) {
+    byEvents = new WeakMap();
+    emptyPressCache.set(frames, byEvents);
+  }
+  const hit = byEvents.get(events);
+  if (hit) return hit;
+  let edges = pressEdgesCache.get(frames);
+  if (!edges) {
+    edges = [];
+    let prev = 0;
+    for (const f of frames) {
+      if (f.isSeed) continue;
+      const k = f.keys | 0;
+      const newly = k & ~prev;
+      for (let c = 0; c < keyCount; ++c)
+        if (newly & (1 << c)) edges.push({ column: c, timeMs: f.timeMs });
+      prev = k;
+    }
+    pressEdgesCache.set(frames, edges);
+  }
+  const used = new Set<string>();
+  for (const e of events)
+    if (e.actualTimeMs !== undefined) used.add(e.column + ":" + e.actualTimeMs);
+  const empty = edges.filter((p) => !used.has(p.column + ":" + p.timeMs));
+  byEvents.set(events, empty);
+  return empty;
 }
 function lowerBoundBy<T>(arr: T[], time: number, getTime: (x: T) => number): number {
   let lo = 0;
@@ -933,6 +985,11 @@ export function drawPlayfield(
         const dtime = displayTimeOf(e);
         if (dtime > hiMs) break;
         if (e.column < 0 || e.column >= n) continue;
+        // 无实际输入时刻的事件不画输入 tick (2026-11-19 用户定): 到期判漏的物件
+        // 根本没有按键时刻, displayTimeOf 会回退到物件时间 —— 照画就等于伪造一个
+        // "这一刻按下了本列"的输入标记。无输入 = 无输入标记; 物件的判定色描边
+        // 仍照常画 (那是物件判定结果, 不是输入记录)。
+        if (e.actualTimeMs === undefined) continue;
         const col = layout.columns[e.column];
         const y = yOf(dtime);
         // V1 hold tails tick in the combined whole-LN judgement colour
@@ -942,6 +999,21 @@ export function drawPlayfield(
             : e.judgement;
         ctx.fillStyle = judgeColor(tick);
         ctx.fillRect(col.x + col.width * 0.18, y - 1.6, col.width * 0.64, 3.2);
+      }
+      // 空按 tick (2026-11-19 用户定案): 落不进任何判定窗的按下沿, 按 miss
+      // 红线画在真实按下时刻 (与判定 tick 同几何; 语义 = 这里确实发生了一次
+      // 按键, 但它不属于任何物件的判定窗)。
+      if (opts.emptyPresses && opts.emptyPresses.length) {
+        ctx.fillStyle = judgeColor("miss");
+        let j = lowerBoundBy(opts.emptyPresses, loMs, (p) => p.timeMs);
+        for (; j < opts.emptyPresses.length; ++j) {
+          const p = opts.emptyPresses[j];
+          if (p.timeMs > hiMs) break;
+          if (p.column < 0 || p.column >= n) continue;
+          const col = layout.columns[p.column];
+          const y = yOf(p.timeMs);
+          ctx.fillRect(col.x + col.width * 0.18, y - 1.6, col.width * 0.64, 3.2);
+        }
       }
     }
   }

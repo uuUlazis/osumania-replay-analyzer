@@ -12,7 +12,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { sessionStore } from "../app/sessionStore";
 import { playerStore } from "../app/playerStore";
-import { drawPlayfield } from "../render/maniaRenderer";
+import { drawPlayfield, emptyPressesOf } from "../render/maniaRenderer";
 import {
   loadManiaSkin,
   scrollWindowMs,
@@ -110,6 +110,8 @@ export default function ReplayPreview({ brickDefault = false }: Props) {
       const isLazer2 = s2.analysis?.scoreSource === "lazer";
       const events =
         judgeVersion2 === "v2" && s2.eventsV2.length ? s2.eventsV2 : s2.events;
+      // 空按输入: 按下沿 ⊄ 事件 actualTimeMs (会话内缓存, 见 emptyPressesOf)
+      const emptyPresses = emptyPressesOf(frames, events, keyCount2);
 
       // 速度源 = UI 滑条 (playerStore.scrollSpeed): 会话载入时已用回放帧 y (Eff)
       // 初始化, 拖动即覆盖 — 唯一来源。渲染层不乘/除 rate (播放时钟已按 rate 前进)。
@@ -125,6 +127,7 @@ export default function ReplayPreview({ brickDefault = false }: Props) {
         previewTimeMs: t,
         objects: objsWindow(s2, t, windowMs),
         events,
+        emptyPresses,
         keyState: ks,
         skin: skinRef.current,
         scrollSpeed: st.scrollSpeed,

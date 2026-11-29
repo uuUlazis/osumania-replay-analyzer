@@ -17,7 +17,8 @@ _data/
 *.pdb
 # local test data (personal replays / audio / skins - not for distribution)
 test/
-agent.md
+# local agent collaboration rules
+/AGENTS.md
 # local version snapshots (frozen build-minimal trees; git set == snapshot set)
 versions/
 
@@ -27,4 +28,6 @@ docs/
 archive/
 # dsh ops 工具锁残留
 .dsh-ops-*
+# 根目录 pnpm 内容缓存 (pnpm install 后自动重建)
+/.pnpm-store/
 

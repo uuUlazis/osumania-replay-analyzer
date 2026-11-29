@@ -15,6 +15,9 @@
 #include <WebView2.h>
 #include <WebView2EnvironmentOptions.h>
 
+#include <tlhelp32.h>  // 进程快照 (清理本应用 profile 的残留 WebView2)
+#include <winternl.h>  // PROCESS_BASIC_INFORMATION (读命令行用)
+
 namespace mra {
 namespace {
 
@@ -138,6 +141,136 @@ std::vector<WebViewAttempt> buildAttempts() {
                             L"temp dir + nosandbox"});
     }
     return attempts;
+}
+
+// ── 残留 WebView2 浏览器进程 (只清本应用 profile) ─────────────────────────
+// --use-adapter-luid 只对新启动的浏览器进程生效: 上一次异常退出可能留下仍持有
+// 同一 user-data-dir 的 msedgewebview2.exe, 新实例会复用旧进程而忽略新参数。
+// 旧实现是在启动时结束系统里所有 msedgewebview2.exe, 副作用是重启其他 WebView2
+// 应用 (如 Windows SearchHost) 的会话; 这里改为读取每个进程命令行的
+// --user-data-dir, 只结束路径等于本尝试 profile 的那些; 读不到命令行就跳过,
+// 绝不按进程名盲杀。
+#if defined(_M_X64)
+struct PebPartial {
+    BYTE Reserved1[2];
+    BYTE BeingDebugged;
+    BYTE Reserved2[1];
+    PVOID Reserved3[2];
+    PVOID Ldr;
+    PVOID ProcessParameters;
+};
+struct UppPartial {
+    BYTE Reserved1[16];
+    PVOID Reserved2[10];
+    UNICODE_STRING ImagePathName;
+    UNICODE_STRING CommandLine;
+};
+static_assert(offsetof(PebPartial, ProcessParameters) == 0x20,
+              "x64 PEB layout");
+static_assert(offsetof(UppPartial, CommandLine) == 0x70,
+              "x64 RTL_USER_PROCESS_PARAMETERS layout");
+
+using NtQueryInformationProcessFn =
+    NTSTATUS(NTAPI*)(HANDLE, ULONG, PVOID, ULONG, PULONG);
+
+bool readRemoteCommandLine(DWORD pid, std::wstring& out) {
+    static const auto ntQuery = reinterpret_cast<NtQueryInformationProcessFn>(
+        ::GetProcAddress(::GetModuleHandleW(L"ntdll.dll"),
+                         "NtQueryInformationProcess"));
+    if (!ntQuery) return false;
+    HANDLE proc = ::OpenProcess(
+        PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ, FALSE, pid);
+    if (!proc) return false;
+    bool ok = false;
+    PROCESS_BASIC_INFORMATION pbi{};
+    if (ntQuery(proc, 0, &pbi, sizeof(pbi), nullptr) == 0 &&
+        pbi.PebBaseAddress) {
+        PebPartial peb{};
+        if (::ReadProcessMemory(proc, pbi.PebBaseAddress, &peb, sizeof(peb),
+                                nullptr) &&
+            peb.ProcessParameters) {
+            UppPartial upp{};
+            if (::ReadProcessMemory(proc, peb.ProcessParameters, &upp,
+                                    sizeof(upp), nullptr) &&
+                upp.CommandLine.Buffer && upp.CommandLine.Length > 0 &&
+                upp.CommandLine.Length <= 64 * 1024) {
+                std::wstring cmd(upp.CommandLine.Length / sizeof(wchar_t),
+                                 L'\0');
+                if (::ReadProcessMemory(proc, upp.CommandLine.Buffer,
+                                        cmd.data(), upp.CommandLine.Length,
+                                        nullptr)) {
+                    out = std::move(cmd);
+                    ok = true;
+                }
+            }
+        }
+    }
+    ::CloseHandle(proc);
+    return ok;
+}
+#endif
+
+// 是否有另一个本应用实例正在运行: 此时同一 profile 的浏览器进程可能是它在用,
+// 清掉会打断那个窗口, 所以整体跳过清理 (最坏情况只是本次没换上新 GPU 参数)。
+bool otherAppInstanceRunning() {
+    wchar_t exe[MAX_PATH]{};
+    const DWORD len = ::GetModuleFileNameW(nullptr, exe, MAX_PATH);
+    if (len == 0 || len >= MAX_PATH) return false;
+    std::wstring myName(exe, len);
+    const size_t slash = myName.find_last_of(L"\\/");
+    if (slash != std::wstring::npos) myName = myName.substr(slash + 1);
+    HANDLE snap = ::CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) return false;
+    int count = 0;
+    PROCESSENTRY32W pe{};
+    pe.dwSize = sizeof(pe);
+    if (::Process32FirstW(snap, &pe)) {
+        do {
+            if (::lstrcmpiW(pe.szExeFile, myName.c_str()) == 0) ++count;
+        } while (::Process32NextW(snap, &pe));
+    }
+    ::CloseHandle(snap);
+    return count > 1;
+}
+
+void terminateStaleWebView2ForProfile(const std::wstring& profileDir) {
+#if defined(_M_X64)
+    if (profileDir.size() < 4) return;
+    if (otherAppInstanceRunning()) {
+        webviewLog(L"skip stale WebView2 cleanup (%s), hr=0x%08lX\n",
+                   L"another instance is running", 0);
+        return;
+    }
+    std::wstring needle = profileDir;
+    ::CharLowerBuffW(needle.data(), static_cast<DWORD>(needle.size()));
+    HANDLE snap = ::CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) return;
+    PROCESSENTRY32W pe{};
+    pe.dwSize = sizeof(pe);
+    if (::Process32FirstW(snap, &pe)) {
+        do {
+            if (::lstrcmpiW(pe.szExeFile, L"msedgewebview2.exe") != 0)
+                continue;
+            std::wstring cmd;
+            if (!readRemoteCommandLine(pe.th32ProcessID, cmd)) continue;
+            ::CharLowerBuffW(cmd.data(), static_cast<DWORD>(cmd.size()));
+            if (cmd.find(needle) == std::wstring::npos) continue;
+            HANDLE proc =
+                ::OpenProcess(PROCESS_TERMINATE, FALSE, pe.th32ProcessID);
+            if (proc) {
+                ::TerminateProcess(proc, 0);
+                ::CloseHandle(proc);
+                webviewLog(
+                    L"terminated stale WebView2 browser process (%s), "
+                    L"pid=0x%08lX\n",
+                    L"matches this app profile", pe.th32ProcessID);
+            }
+        } while (::Process32NextW(snap, &pe));
+    }
+    ::CloseHandle(snap);
+#else
+    (void)profileDir;
+#endif
 }
 
 class AppWindow {
@@ -352,6 +485,8 @@ class AppWindow {
                 options = opts;
             }
         }
+        // 同一 profile 的残留浏览器进程会忽略新的 --use-adapter-luid: 只清这一批。
+        terminateStaleWebView2ForProfile(attempt.userDataFolder);
         HRESULT startResult = CreateCoreWebView2EnvironmentWithOptions(
             nullptr, attempt.userDataFolder.c_str(), options.Get(),
             environmentHandler.Get());

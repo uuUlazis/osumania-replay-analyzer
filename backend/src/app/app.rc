@@ -17,12 +17,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "ManiaReplayAnalyzer project"
             VALUE "FileDescription", "osu!mania Replay Analyzer"
-            VALUE "FileVersion", "0.1.4.0"
+            VALUE "FileVersion", "0.1.5.0"
             VALUE "InternalName", "ManiaReplayAnalyzer"
             VALUE "LegalCopyright", "Freeware"
             VALUE "OriginalFilename", "ManiaReplayAnalyzer.exe"
             VALUE "ProductName", "osu!mania Replay Analyzer"
-            VALUE "ProductVersion", "0.1.4.0"
+            VALUE "ProductVersion", "0.1.5.0"
         END
     END
     BLOCK "VarFileInfo"

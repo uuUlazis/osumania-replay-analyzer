@@ -121,6 +121,12 @@ export const api = {
         ...(startMs != null && endMs != null ? { startMs, endMs } : {}),
       },
     ),
+  // 输入异常检索: threshold = 相邻按键间隔阈值 (ms, 0..100 整数)
+  inputAnomalies: (sid: string, threshold: number) =>
+    call<import("../models/types").InputAnomalyResponse>(
+      "GET",
+      `/api/analysis/${sid}/input-anomalies?threshold=${threshold}`,
+    ),
   segment: (sid: string, startMs: number, endMs: number) =>
     call<import("../models/types").SegmentResult>(
       "POST",

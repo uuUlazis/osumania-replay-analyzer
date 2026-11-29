@@ -7,6 +7,7 @@ import Layout from "./components/Layout";
 import FileLoader from "./components/FileLoader";
 import ScoreBrowser from "./components/ScoreBrowser";
 import HandAnalysisWindow, { type HandScope } from "./components/HandAnalysisWindow";
+import InputAnomalyPanel from "./components/InputAnomalyPanel";
 import AnalysisSummary from "./components/AnalysisSummary";
 import SegmentPanel from "./components/SegmentPanel";
 import ReplayPreview from "./components/ReplayPreview";
@@ -27,6 +28,9 @@ export default function App() {
   const [browserOpen, setBrowserOpen] = useState(false);
   // 左右手分析小窗: null=关; {}=全局; {startMs,endMs}=选段 (两处入口共用一窗)
   const [handScope, setHandScope] = useState<HandScope | null>(null);
+  // 异常输入检索浮层 + 阈值 (阈值属分析内热记忆: 新分析载入成功时重置 10)
+  const [anomalyOpen, setAnomalyOpen] = useState(false);
+  const [anomalyThreshold, setAnomalyThreshold] = useState(20);
   const [skinFolder, setSkinFolder] = useState<string | undefined>();
   const [debugLog, setDebugLog] = useState(false);
   const [resolvedPaths, setResolvedPaths] = useState<{
@@ -85,7 +89,7 @@ export default function App() {
   }, []);
 
   // 快捷键 (0.1.4): 鼠标滚轮 = 调节播放进度。下滚=前进 / 上滚=后退,
-  // 1 格 = ±1s, Shift = ±5s。左栏可滚动容器 (总结/选段/成绩库/弹窗) 保留原生滚动
+  // 1 格 = ±0.125s, Shift = ±0.625s (0.1.5 调整)。左栏可滚动容器 (总结/选段/成绩库/弹窗) 保留原生滚动
   // 不劫持; 触控板连续小增量按 100 归一累加; 无会话不动作。
   useEffect(() => {
     let acc = 0;
@@ -109,7 +113,8 @@ export default function App() {
       acc -= Math.sign(acc) * notches * 100;
       const st = playerStore.get();
       if (st.durationMs <= 0) return;
-      const step = (e.shiftKey ? 5000 : 1000) * notches;
+      // 每格 0.125s (0.1.5 调整: 原 1s → 0.25s → 0.125s); Shift 保持 5 倍 = 0.625s
+      const step = (e.shiftKey ? 625 : 125) * notches;
       const nt = Math.min(st.durationMs, Math.max(0, st.previewTimeMs + dir * step));
       playerStore.seek(nt);
     };
@@ -178,6 +183,10 @@ export default function App() {
           ? replay.scrollSpeedEff
           : null,
     });
+    // 新分析载入成功 (手动 / 成绩库 / lazer 三条路径都经此处): 关闭异常输入
+    // 浮层并把阈值重置为默认 10。
+    setAnomalyOpen(false);
+    setAnomalyThreshold(20);
   }, []);
 
   const loadSession = useCallback(
@@ -270,6 +279,8 @@ export default function App() {
     }
   };
 
+  const closeAnomalies = useCallback(() => setAnomalyOpen(false), []);
+
   const ready = snap.sessionId !== null;
 
   // 调试日志开关: 状态持久化到 last-state, 后端写 <exe 目录>/debug/debug.log
@@ -322,6 +333,8 @@ export default function App() {
             browserReady={!!scoresDb}
             onSkinFolder={applySkin}
             resolvedPaths={resolvedPaths}
+            anomalyEnabled={ready}
+            onOpenAnomalies={() => setAnomalyOpen(true)}
           />
           <ScoreBrowser
           open={browserOpen}
@@ -384,6 +397,12 @@ export default function App() {
           )}
         </div>
       </div>
+      <InputAnomalyPanel
+        open={anomalyOpen}
+        threshold={anomalyThreshold}
+        onThresholdChange={setAnomalyThreshold}
+        onClose={closeAnomalies}
+      />
     </Layout>
   );
 }

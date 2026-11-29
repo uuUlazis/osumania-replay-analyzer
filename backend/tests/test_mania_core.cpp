@@ -1925,6 +1925,11 @@ static void testStats() {
     CHECK(std::abs(s.mean - 1.2) < 1e-9);
     CHECK(s.median == 2.0);
     CHECK(s.p95 >= 8.0);
+    // osu!stable 口径 (Obf012941): 0 计入 late, 不算 early 也不算"不计"。
+    OffsetStats z = computeOffsetStats(std::vector<double>{0.0, -4.0});
+    CHECK_EQ(z.count, 2);
+    CHECK(z.early == 1 && z.late == 1);
+    CHECK(std::abs(z.lateMean) < 1e-9);
 }
 
 static void testAnalysis() {
@@ -1947,11 +1952,17 @@ static void testAnalysis() {
     CHECK_EQ(g.headCounts.judged(), 3);
     CHECK_EQ(g.perColumn.size(), 4u);
     CHECK_EQ(g.perColumn[2].counts.judged(), 2);
+    // stable 偏移样本集: 2 个 rice 头 + LN 头 + LN 尾 = 4 条 (LN 贡献两条)。
+    CHECK_EQ(g.offsets.count, 4);
+    CHECK(std::abs(g.offsets.mean - 15.25) < 1e-9);
+    CHECK_EQ(g.offsets.early, 1);
+    CHECK_EQ(g.offsets.late, 3);
     SegmentAnalysis seg = analyzeSegment(r, 4, 0, 1500);
     CHECK_EQ(seg.counts.judged(), 1);
     SegmentAnalysis segAll = analyzeSegment(r, 4, 0, g.lastEventTimeMs + 1);
     CHECK_EQ(segAll.counts.judged(), g.counts.judged());
     CHECK_EQ(segAll.headCounts.judged(), g.headCounts.judged());
+    CHECK_EQ(segAll.offsets.count, g.offsets.count);  // 全范围选段 == 全局偏移样本
     // stable 口径：一个物件一次判定（LN 取尾档）⇒ 3。
     CHECK_EQ(g.stableCounts.judged(), 3);
     CHECK_EQ(g.stableCounts.perfect, 2);
