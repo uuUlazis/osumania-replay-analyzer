@@ -372,4 +372,151 @@ SegmentAnalysis analyzeSegment(const MatchResult& match, int keyCount,
     return seg;
 }
 
+AdvancedAnalysis analyzeAdvanced(const MatchResult& match,
+                                 const std::vector<ManiaHitObject>& chartObjects,
+                                 int keyCount, bool centerToLeft,
+                                 bool hasRange, int64_t startMs, int64_t endMs) {
+    AdvancedAnalysis out;
+    if (keyCount <= 0) return out;
+
+    // Hand attribution uses the played (post-remap) column, same as the
+    // left/right analysis; odd key counts route the center column by setting.
+    auto isLeft = [keyCount, centerToLeft](int col) {
+        if (keyCount % 2 == 0) return col < keyCount / 2;
+        const int center = (keyCount - 1) / 2;
+        if (col < center) return true;
+        if (col > center) return false;
+        return centerToLeft;
+    };
+
+    // ---- 面尾平均偏移 (real-release, non-miss LN tails) ----
+    // Final resolution per objectIndex wins (re-judged LNs can have repeats).
+    std::map<int, const HoldJudgement*> holdByObj;
+    for (const HoldJudgement& h : match.holds)
+        holdByObj[h.tail.objectIndex] = &h;
+    double tailSum = 0.0;
+    int64_t tailN = 0;
+    double tailLeftSum = 0.0;
+    int64_t tailLeftN = 0;
+    double tailRightSum = 0.0;
+    int64_t tailRightN = 0;
+    for (const auto& [oid, hp] : holdByObj) {
+        (void)oid;
+        const HitEvent& tail = hp->tail;
+        if (!tail.releaseRecorded) continue;  // no real release frame
+        if (tail.column < 0 || tail.column >= keyCount) continue;
+        // V1 combined whole-LN judgement; V2 independent tail judgement.
+        if (tail.v1Judgement.value_or(tail.judgement) == HitResult::Miss)
+            continue;
+        if (!tail.offsetMs) continue;
+        if (hasRange &&
+            (tail.objectTimeMs < startMs || tail.objectTimeMs >= endMs))
+            continue;
+        const double off = *tail.offsetMs;
+        tailSum += off;
+        ++tailN;
+        if (isLeft(tail.column)) {
+            tailLeftSum += off;
+            ++tailLeftN;
+        } else {
+            tailRightSum += off;
+            ++tailRightN;
+        }
+    }
+    out.tailCount = tailN;
+    out.tailHasMean = tailN > 0;
+    if (tailN > 0) out.tailMeanMs = tailSum / static_cast<double>(tailN);
+    out.tailLeftCount = tailLeftN;
+    if (tailLeftN > 0)
+        out.tailLeftMeanMs = tailLeftSum / static_cast<double>(tailLeftN);
+    out.tailRightCount = tailRightN;
+    if (tailRightN > 0)
+        out.tailRightMeanMs = tailRightSum / static_cast<double>(tailRightN);
+
+    // ---- 多押平均偏移 ----
+    // Chord membership comes from the chart (rice note + LN head = every
+    // object's startTime), not from judged events: an unpressed LN head has no
+    // head event but still occupies its lane and counts toward pressCount.
+    const int minPress = keyCount <= 4 ? 2 : (keyCount <= 8 ? 3 : 4);
+    std::map<int64_t, std::map<int, int>> chords;  // t -> chart col -> vec idx
+    for (size_t i = 0; i < chartObjects.size(); ++i) {
+        const ManiaHitObject& o = chartObjects[i];
+        if (o.column < 0 || o.column >= keyCount) continue;
+        auto& cols = chords[o.startTimeMs];
+        if (!cols.count(o.column)) cols[o.column] = static_cast<int>(i);
+    }
+    // Head events keyed by object index (match.events uses the object's
+    // position in chartObjects; duplicate head events: first wins).
+    std::map<int, const HitEvent*> headEv;
+    for (const HitEvent& ev : match.events) {
+        if (ev.phase == HitPhase::HoldTail) continue;
+        if (!headEv.count(ev.objectIndex)) headEv[ev.objectIndex] = &ev;
+    }
+    struct Acc {
+        double sum = 0.0;
+        int64_t count = 0;
+        double leftSum = 0.0;
+        int64_t leftCount = 0;
+        double rightSum = 0.0;
+        int64_t rightCount = 0;
+    };
+    std::map<int, Acc> rows;
+    for (const auto& [time, cols] : chords) {
+        if (static_cast<int>(cols.size()) < minPress) continue;
+        if (hasRange && (time < startMs || time >= endMs)) continue;
+        std::vector<double> offs;
+        double leftSum = 0.0, rightSum = 0.0;
+        int64_t leftN = 0, rightN = 0;
+        for (const auto& [chartCol, objIdx] : cols) {
+            (void)chartCol;
+            auto it = headEv.find(objIdx);
+            if (it == headEv.end()) continue;
+            const HitEvent& ev = *it->second;
+            if (ev.judgement == HitResult::Miss) continue;
+            if (!ev.offsetMs) continue;
+            if (ev.column < 0 || ev.column >= keyCount) continue;
+            const double off = *ev.offsetMs;
+            offs.push_back(off);
+            // Hand attribution uses the played (post-remap) column, same as
+            // the left/right analysis.
+            if (isLeft(ev.column)) {
+                leftSum += off;
+                ++leftN;
+            } else {
+                rightSum += off;
+                ++rightN;
+            }
+        }
+        if (offs.empty()) continue;  // all-Miss chord does not enter the table
+        double chordMean = 0.0;
+        for (double v : offs) chordMean += v;
+        chordMean /= static_cast<double>(offs.size());
+        Acc& a = rows[static_cast<int>(cols.size())];
+        a.sum += chordMean;
+        ++a.count;
+        if (leftN > 0) {
+            a.leftSum += leftSum / static_cast<double>(leftN);
+            ++a.leftCount;
+        }
+        if (rightN > 0) {
+            a.rightSum += rightSum / static_cast<double>(rightN);
+            ++a.rightCount;
+        }
+    }
+    for (const auto& [pressCount, a] : rows) {
+        MultiPressStats row;
+        row.pressCount = pressCount;
+        row.chordCount = a.count;
+        row.meanMs = a.count > 0 ? a.sum / static_cast<double>(a.count) : 0.0;
+        row.leftMeanMs =
+            a.leftCount > 0 ? a.leftSum / static_cast<double>(a.leftCount) : 0.0;
+        row.rightMeanMs =
+            a.rightCount > 0 ? a.rightSum / static_cast<double>(a.rightCount) : 0.0;
+        row.leftChordCount = a.leftCount;
+        row.rightChordCount = a.rightCount;
+        out.multiPress.push_back(row);
+    }
+    return out;
+}
+
 }  // namespace mra

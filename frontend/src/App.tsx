@@ -7,6 +7,9 @@ import Layout from "./components/Layout";
 import FileLoader from "./components/FileLoader";
 import ScoreBrowser from "./components/ScoreBrowser";
 import HandAnalysisWindow, { type HandScope } from "./components/HandAnalysisWindow";
+import AdvancedAnalysisWindow, {
+  type AdvancedScope,
+} from "./components/AdvancedAnalysisWindow";
 import InputAnomalyPanel from "./components/InputAnomalyPanel";
 import AnalysisSummary from "./components/AnalysisSummary";
 import SegmentPanel from "./components/SegmentPanel";
@@ -28,6 +31,8 @@ export default function App() {
   const [browserOpen, setBrowserOpen] = useState(false);
   // 左右手分析小窗: null=关; {}=全局; {startMs,endMs}=选段 (两处入口共用一窗)
   const [handScope, setHandScope] = useState<HandScope | null>(null);
+  // 进阶数据分析小窗 (同样两处入口共用一窗)
+  const [advancedScope, setAdvancedScope] = useState<AdvancedScope | null>(null);
   // 异常输入检索浮层 + 阈值 (阈值属分析内热记忆: 新分析载入成功时重置 10)
   const [anomalyOpen, setAnomalyOpen] = useState(false);
   const [anomalyThreshold, setAnomalyThreshold] = useState(20);
@@ -48,6 +53,8 @@ export default function App() {
           playerStore.setVolume(s.volume);
         if (s && typeof s.showInputJudges === "boolean")
           playerStore.setShowInputJudges(s.showInputJudges);
+        if (s && typeof s.showOffsets === "boolean")
+          playerStore.setShowOffsets(s.showOffsets);
         // 落速持久化 (Transport 修改时写入)
         if (s && typeof s.scrollSpeed === "number")
           playerStore.setScrollSpeed(s.scrollSpeed);
@@ -367,6 +374,10 @@ export default function App() {
           }}
         />
           <HandAnalysisWindow scope={handScope} onClose={() => setHandScope(null)} />
+          <AdvancedAnalysisWindow
+            scope={advancedScope}
+            onClose={() => setAdvancedScope(null)}
+          />
           {error && <div className="error-banner">{error}</div>}
           {!ready && !error && (
             <div className="empty-hint">
@@ -379,9 +390,11 @@ export default function App() {
             <>
               <AnalysisSummary
                 onOpenHandAnalysis={() => setHandScope({})}
+                onOpenAdvancedAnalysis={() => setAdvancedScope({})}
               />
               <SegmentPanel
                 onOpenHandAnalysis={(range) => setHandScope(range)}
+                onOpenAdvancedAnalysis={(range) => setAdvancedScope(range)}
               />
             </>
           )}

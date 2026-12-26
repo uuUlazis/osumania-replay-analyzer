@@ -8,9 +8,14 @@ import type { SegmentResult } from "../models/types";
 interface Props {
   // 打开选段范围的左右手分析小窗 (携带当前选段, 窗内按当前选段重新请求)
   onOpenHandAnalysis: (range: { startMs: number; endMs: number }) => void;
+  // 打开选段范围的进阶数据分析小窗 (同条件: 先有选段分析结果)
+  onOpenAdvancedAnalysis: (range: { startMs: number; endMs: number }) => void;
 }
 
-export default function SegmentPanel({ onOpenHandAnalysis }: Props) {
+export default function SegmentPanel({
+  onOpenHandAnalysis,
+  onOpenAdvancedAnalysis,
+}: Props) {
   const snap = useSyncExternalStore(sessionStore.subscribe, sessionStore.get);
   const player = useSyncExternalStore(playerStore.subscribe, playerStore.get);
   const [seg, setSeg] = useState<SegmentResult | null>(null);
@@ -32,6 +37,15 @@ export default function SegmentPanel({ onOpenHandAnalysis }: Props) {
   return (
     <div className="panel">
       <h2>选段分析</h2>
+      <div className="seg-hint">
+        {sel ? (
+          <span className="range">
+            {fmtTime(sel.startMs)} – {fmtTime(sel.endMs)}
+          </span>
+        ) : (
+          <span className="range">在时间轴上右键拖动选择一个区间</span>
+        )}
+      </div>
       <div className="seg-row">
         <button className="btn" disabled={busy || !sid || !sel} onClick={analyze}>
           分析选中区间
@@ -50,16 +64,21 @@ export default function SegmentPanel({ onOpenHandAnalysis }: Props) {
         >
           左右手分析
         </button>
-        {sel && (
-          <span className="range">
-            {fmtTime(sel.startMs)} – {fmtTime(sel.endMs)}
-          </span>
-        )}
-        {!sel && (
-          <span className="range" style={{ color: "var(--text-dim)" }}>
-            在时间轴上右键拖动选择一个区间
-          </span>
-        )}
+        <button
+          className="btn"
+          disabled={!seg || !sid || !sel}
+          onClick={() =>
+            sel &&
+            onOpenAdvancedAnalysis({ startMs: sel.startMs, endMs: sel.endMs })
+          }
+          title={
+            seg
+              ? "按当前选段查看进阶数据分析"
+              : "先点「分析选中区间」, 有选段结果后才可用"
+          }
+        >
+          进阶数据分析
+        </button>
       </div>
       {seg && (
         <table className="hits" style={{ marginTop: 8 }}>

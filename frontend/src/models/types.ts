@@ -195,6 +195,8 @@ export interface Hit {
   objectTimeMs: number;
   actualTimeMs?: number;
   offsetMs?: number;
+  // hold_tail only: actualTimeMs came from a real release (not pressTime fallback)
+  releaseRecorded?: boolean;
   judgement: string;
   phase: string;
   // V1 (stable) combined whole-LN judgement; present on hold_tail hits only.
@@ -470,6 +472,39 @@ export interface HandAnalysisResponse {
   profile: "v1" | "v2";
   left: HandSideStats;
   right: HandSideStats;
+}
+// ---- 进阶数据分析 (POST /api/analysis/{sid}/advanced) ----
+// 面尾平均偏移: 有真实松开记录且尾判非 Miss 的 LN 尾 offsetMs 平均
+// (后端已取整 3 位; count=0 ⇒ hasMean=false)
+export interface TailOffsetStats {
+  meanMs: number;
+  count: number;
+  hasMean: boolean;
+  // 同一批样本按左右手拆分 (中键归属随 centerToLeft); 无样本的一手 has=false
+  leftMeanMs: number;
+  leftCount: number;
+  hasLeft: boolean;
+  rightMeanMs: number;
+  rightCount: number;
+  hasRight: boolean;
+}
+// 多押平均偏移: 一拍一票 (每拍均值再按押数档等权平均), 左右手同口径
+export interface MultiPressStats {
+  pressCount: number;
+  chordCount: number;
+  meanMs: number;
+  leftMeanMs: number;
+  rightMeanMs: number;
+  hasLeft: boolean;
+  hasRight: boolean;
+}
+export interface AdvancedAnalysisResponse {
+  keyCount: number;
+  odd: boolean;
+  centerToLeft: boolean;
+  profile: "v1" | "v2";
+  tailOffset: TailOffsetStats;
+  multiPress: MultiPressStats[];
 }
 // ---- 输入异常检索 (GET /api/analysis/{sid}/input-anomalies) ----
 // 单列内相邻两次事件的间隔异常: rapid = 连击 (同种事件相邻过密),

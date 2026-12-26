@@ -36,6 +36,9 @@ struct HitEvent {
     int64_t objectTimeMs = 0;
     std::optional<int64_t> actualTimeMs;
     std::optional<double> offsetMs;   // actual - object
+    // hold_tail only: source releaseRecorded — actualTimeMs is a real release,
+    // not the pressTime fallback for an LN still held at replay end.
+    bool releaseRecorded = false;
     HitResult judgement = HitResult::Miss;
     HitPhase phase = HitPhase::NoteHead;
     bool inferredFromReplay = true;

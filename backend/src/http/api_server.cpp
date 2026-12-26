@@ -2025,6 +2025,8 @@ void ApiServer::registerRoutes(httplib::Server& svr) {
             if (it->actualTimeMs) j["actualTimeMs"] = *it->actualTimeMs;
             if (it->offsetMs)
                 j["offsetMs"] = std::round(*it->offsetMs * 100) / 100;
+            if (it->phase == HitPhase::HoldTail)
+                j["releaseRecorded"] = it->releaseRecorded;
             arr.push_back(std::move(j));
         }
         res.set_content(okResponse(json{{"hits", std::move(arr)}}).dump(),
@@ -2275,6 +2277,71 @@ void ApiServer::registerRoutes(httplib::Server& svr) {
     });
 
     // ---- Skin ----
+    // ---- Advanced analysis (tail offset + multi-press average offset) ----
+    // body: { "centerToLeft": bool, "startMs"?: int64, "endMs"?: int64 }
+    svr.Post(R"(/api/analysis/([^/]+)/advanced)",
+             [](const httplib::Request& req, httplib::Response& res) {
+        ReplaySession s;
+        if (!SessionStore::instance().get(req.matches[1], s))
+            return sendError(req, res, 404, "SESSION_NOT_FOUND", "unknown session id");
+        if (s.keyCount <= 0)
+            return sendError(req, res, 422, "NO_MATCH",
+                             "session has no analysed match");
+        json body;
+        try {
+            body = json::parse(req.body);
+        } catch (...) {
+            return sendError(req, res, 400, "INVALID_JSON", "request body is not valid JSON");
+        }
+        const bool centerToLeft = body.value("centerToLeft", false);
+        const bool hasStart = body.contains("startMs");
+        const bool hasEnd = body.contains("endMs");
+        if (hasStart != hasEnd)
+            return sendError(req, res, 400, "INVALID_RANGE",
+                             "startMs and endMs must be given together");
+        int64_t startMs = 0;
+        int64_t endMs = 0;
+        if (hasStart) {
+            startMs = body["startMs"].get<int64_t>();
+            endMs = body["endMs"].get<int64_t>();
+            if (endMs <= startMs)
+                return sendError(req, res, 400, "INVALID_RANGE", "endMs must be > startMs");
+        }
+        const bool v2Profile = s.rulesScoreV2;
+        const MatchResult& rulesMatch = v2Profile ? s.matchV2 : s.match;
+        const AdvancedAnalysis adv =
+            analyzeAdvanced(rulesMatch, s.beatmap.objects, s.keyCount,
+                            centerToLeft, hasStart, startMs, endMs);
+        auto round3 = [](double v) { return std::round(v * 1000.0) / 1000.0; };
+        json multi = json::array();
+        for (const MultiPressStats& row : adv.multiPress) {
+            multi.push_back(json{
+                {"pressCount", row.pressCount},
+                {"chordCount", row.chordCount},
+                {"meanMs", round3(row.meanMs)},
+                {"leftMeanMs", round3(row.leftMeanMs)},
+                {"rightMeanMs", round3(row.rightMeanMs)},
+                {"hasLeft", row.leftChordCount > 0},
+                {"hasRight", row.rightChordCount > 0}});
+        }
+        res.set_content(okResponse(json{
+            {"keyCount", s.keyCount},
+            {"odd", s.keyCount % 2 != 0},
+            {"centerToLeft", centerToLeft},
+            {"profile", v2Profile ? "v2" : "v1"},
+            {"tailOffset", json{{"meanMs", round3(adv.tailMeanMs)},
+                                {"count", adv.tailCount},
+                                {"hasMean", adv.tailHasMean},
+                                {"leftMeanMs", round3(adv.tailLeftMeanMs)},
+                                {"leftCount", adv.tailLeftCount},
+                                {"hasLeft", adv.tailLeftCount > 0},
+                                {"rightMeanMs", round3(adv.tailRightMeanMs)},
+                                {"rightCount", adv.tailRightCount},
+                                {"hasRight", adv.tailRightCount > 0}}},
+            {"multiPress", std::move(multi)}}).dump(),
+                        "application/json");
+    });
+
     svr.Post("/api/skins/load",
              [](const httplib::Request& req, httplib::Response& res) {
         json body;
@@ -3383,6 +3450,8 @@ void ApiServer::registerRoutes(httplib::Server& svr) {
             existing["handCenterToLeft"] = in["handCenterToLeft"].get<bool>();
         if (in.contains("showInputJudges") && in["showInputJudges"].is_boolean())
             existing["showInputJudges"] = in["showInputJudges"].get<bool>();
+        if (in.contains("showOffsets") && in["showOffsets"].is_boolean())
+            existing["showOffsets"] = in["showOffsets"].get<bool>();
         if (in.contains("debugLog") && in["debugLog"].is_boolean()) {
             existing["debugLog"] = in["debugLog"].get<bool>();
             debuglog::setEnabled(existing["debugLog"].get<bool>());

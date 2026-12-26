@@ -11,6 +11,8 @@ export interface PlayerSnapshot {
   // replay-preview judgement overlay (input ticks + object outlines)
   showInputJudges: boolean;
   judgementOnly: boolean;
+  // replay-preview offset labels at the centre of object frames
+  showOffsets: boolean;
   // optional session music object URL (null = no audio)
   musicUrl: string | null;
   // music volume 0..1
@@ -38,6 +40,7 @@ let state: PlayerSnapshot = {
   selection: null,
   showInputJudges: true,
   judgementOnly: false,
+  showOffsets: false,
   musicUrl: null,
   volume: 1,
   rate: 1,
@@ -64,7 +67,9 @@ function tick(now: number) {
   if (lastTick !== null && state.playing && !state.scrubbing &&
       !state.holdClock && !state.musicUrl) {
     const dt = now - lastTick;
-    setPreviewTime(state.previewTimeMs + dt);
+    // 无音频时钟: song-time 同样按 rate 前进 (与音频时钟一致; 固定流速的墙钟补偿依赖此)
+    const rate = state.rate > 0 ? state.rate : 1;
+    setPreviewTime(state.previewTimeMs + dt * rate);
   }
   lastTick = now;
   if (state.playing) {
@@ -149,11 +154,17 @@ export const playerStore = {
     emit();
   },
   setShowInputJudges(v: boolean) {
+    // 不自动取消 showOffsets: 判定显示关闭时仅在 UI 禁用该复选框并隐藏标签;
+    // 原勾选值保留, 重新开启判定显示后自动恢复。
     state = { ...state, showInputJudges: v };
     emit();
   },
   setJudgementOnly(v: boolean) {
     state = { ...state, judgementOnly: v };
+    emit();
+  },
+  setShowOffsets(v: boolean) {
+    state = { ...state, showOffsets: v };
     emit();
   },
   setNightcore(v: boolean) {

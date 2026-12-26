@@ -7,9 +7,10 @@ import { visibleTimeMs } from "../render/maniaSkin";
 export default function Transport() {
   const player = useSyncExternalStore(playerStore.subscribe, playerStore.get);
   // 落速显示 = UI 滑条值 (会话载入时已用回放帧 y 初始化 — 滑条为唯一速度源);
-  // visibleTimeMs 为按主导 BL=600 的近似显示。
+  // visibleTimeMs = 固定流速的全屏过屏时间 (ms, 与 BPM/SV 无关)。
   const eff = Math.max(1, Math.min(40, player.scrollSpeed || 12));
   // lazer 局判定显示 = lazer 判定 profile 重建 (与 stable 同一叠加层)
+  const judgeDisplayOn = player.judgementOnly || player.showInputJudges;
   const dur = Math.max(1, player.durationMs);
   return (
     <div className="transport">
@@ -62,6 +63,39 @@ export default function Transport() {
           }}
         />
         <label htmlFor="judge-only-toggle">仅显示判定</label>
+        <input
+          id="offset-toggle"
+          type="checkbox"
+          checked={player.showOffsets}
+          disabled={!judgeDisplayOn}
+          style={judgeDisplayOn ? undefined : { opacity: 0.45 }}
+          title={
+            judgeDisplayOn
+              ? "在物件框中心显示偏差值 (ms)"
+              : "需先开启判定显示"
+          }
+          onChange={(e) => {
+            if (!judgeDisplayOn) return;
+            const v = e.target.checked;
+            playerStore.setShowOffsets(v);
+            api.saveLastState({ showOffsets: v }).catch(() => {});
+          }}
+        />
+        <label
+          htmlFor="offset-toggle"
+          style={
+            judgeDisplayOn
+              ? undefined
+              : { opacity: 0.45, cursor: "default" }
+          }
+          title={
+            judgeDisplayOn
+              ? "在物件框中心显示偏差值 (ms)"
+              : "需先开启判定显示"
+          }
+        >
+          偏差值显示
+        </label>
       </span>
       <span className="speed-ctl">
         <label htmlFor="music-volume">音量</label>

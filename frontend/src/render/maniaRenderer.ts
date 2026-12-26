@@ -5,9 +5,8 @@
 // ManiaStage/ManiaColumn/ManiaNote/ManiaLongNote/ManiaHitObjectManager 反编译源。
 //
 // 坐标: 全画布 = stable 的 FixedWidth 全宽 (scale = canvasH/480, 无居中/letterbox)。
-// 滚动: y(note,t) = hitY + 21×Eff×(S(t)−S(noteTime)) 逐 timing 段积分; 速度源
-// Eff = replay 帧 y (EffectiveSpeed) → UI speed 回退 → 默认 12; 渲染层不乘/除 rate
-// (播放时钟已按 rate 前进, 墙钟落速恒定 — stable §R5.5 定案)。
+// 滚动: 固定流速 (2026-12-25 用户定): 忽略谱面 BPM/SV, y = hitY + k×(t−noteTime),
+// k = 21×落速/(600×rate) (480 空间, archive IL); rate 补偿让 DT/HT 墙钟落速一致。
 //
 // 保留的既定 UI 决定 (不回改, 见各处注释): StageLeft/Right 侧板不画; ScoreV2 尾端
 // 判定色带不画 (只描边); 缺元素彩色回退块保留; lightingN/L additive 近似保留 (D19);
@@ -15,15 +14,13 @@
 import type { ManiaObject, ReplayFrameDto } from "../models/types";
 import { JUDGEMENT_BY_HIT, JUDGEMENT_COLORS } from "../models/types";
 import {
-  buildScrollSegments,
   computeLayout,
   cssColor,
+  STANDARD_BEAT_MS,
   type ManiaSkin,
   type SkinAnim,
   type SkinColor,
   type SkinFrame,
-  type ScrollSegment,
-  type TimingPointDto,
 } from "./maniaSkin";
 
 export interface RenderEvents {
@@ -31,6 +28,10 @@ export interface RenderEvents {
   column: number;
   objectTimeMs: number;
   actualTimeMs?: number;
+  // event offset (actual - object) for the optional on-canvas offset labels
+  offsetMs?: number;
+  // hold_tail only: false when actualTimeMs is the pressTime fallback
+  releaseRecorded?: boolean;
   judgement: string;
   phase: string;
   // V1 combined whole-LN judgement (hold_tail events only)
@@ -47,15 +48,15 @@ export interface DrawOptions {
   scrollSpeed: number;
   // replay 帧 y = EffectiveSpeed (后端 scrollSpeedEff 透传); >0 时优先于 scrollSpeed
   effSpeed?: number;
-  // 谱面 timing 点 (后端 beatmap.timingPoints): 逐段滚动/保守裁剪窗的依据
-  timingPoints?: TimingPointDto[];
   windowMs: number;
-  // 形参保留: rate 只前进播放时钟, 滚动几何是 song-time 的 (不再乘/除 rate);
-  // lazerMode 形参继续透传 (stable V2 尾端色带已按用户定案移除)。
+  // 速率 Mod 倍率 (DT/NC 1.5, HT 0.75, 自定义): 用于固定流速的 song-time 换算,
+  // 使墙钟过屏时间不随 rate 变化。lazerMode 形参继续透传。
   rate?: number;
   lazerMode?: boolean;
   // replay input/judgement overlay (dotted column guides + coloured ticks)
   showInputJudges?: boolean;
+  // offset value labels at the centre of object frames (independent toggle)
+  showOffsets?: boolean;
   // 空按输入 (emptyPressesOf 预算): overlay 里按 miss 红线画在真实按下时刻
   emptyPresses?: EmptyPress[];
   // 仅显示判定: 停止一切皮肤贴图绘制 (音符/LN/键/侧板/底框/灯光), 只保留
@@ -163,66 +164,10 @@ function lowerBoundBy<T>(arr: T[], time: number, getTime: (x: T) => number): num
   return lo;
 }
 
-// ── 滚动积分模型 (WeakMap 按 timingPoints 数组引用缓存; 重建与会话/裁剪同步) ──
-// S(t) = ∫ dt/BL_eff(t) (单位累计, Eff 无关); 滚动位移 = 21×Eff×(S(b)−S(a))。
-interface ScrollModel {
-  segs: ScrollSegment[];
-  cum: number[]; // cum[i] = Σ_{j<i} (nextStart−start)/bl
-}
-const EMPTY_TPS: TimingPointDto[] = [];
-const scrollModelCache = new WeakMap<TimingPointDto[], ScrollModel>();
-function scrollModelOf(tps: TimingPointDto[] | undefined): ScrollModel {
-  const key = tps && tps.length ? tps : EMPTY_TPS;
-  const cached = scrollModelCache.get(key);
-  if (cached) return cached;
-  const segs = buildScrollSegments(key);
-  const cum = new Array<number>(segs.length);
-  cum[0] = 0;
-  for (let i = 1; i < segs.length; ++i) {
-    const span = Math.max(0, segs[i].startMs - segs[i - 1].startMs);
-    cum[i] = cum[i - 1] + span / segs[i - 1].beatLength;
-  }
-  const model = { segs, cum };
-  scrollModelCache.set(key, model);
-  return model;
-}
-function scrollPos(m: ScrollModel, t: number): number {
-  const segs = m.segs;
-  let lo = 0;
-  let hi = segs.length - 1;
-  while (lo < hi) {
-    const mid = (lo + hi + 1) >> 1;
-    if (segs[mid].startMs <= t) lo = mid;
-    else hi = mid - 1;
-  }
-  const seg = segs[lo];
-  return m.cum[lo] + (t - seg.startMs) / seg.beatLength; // 首段向前/末段向后线性外推
-}
-function beatLengthAt(m: ScrollModel, t: number): number {
-  const segs = m.segs;
-  let lo = 0;
-  let hi = segs.length - 1;
-  while (lo < hi) {
-    const mid = (lo + hi + 1) >> 1;
-    if (segs[mid].startMs <= t) lo = mid;
-    else hi = mid - 1;
-  }
-  return segs[lo].beatLength;
-}
-// 逆滚动: 滚动累计值 → 时间 (scrollPos 的反函数; 分段线性单调, 二分求段)
-function scrollTimeAt(m: ScrollModel, target: number): number {
-  const segs = m.segs;
-  const cum = m.cum;
-  let lo = 0;
-  let hi = segs.length - 1;
-  while (lo < hi) {
-    const mid = (lo + hi + 1) >> 1;
-    if (cum[mid] <= target) lo = mid;
-    else hi = mid - 1;
-  }
-  const seg = segs[lo];
-  return seg.startMs + (target - cum[lo]) * seg.beatLength;
-}
+// ── 标准 (固定) 流速: 不读 timing 点, 不随 BPM/SV 变化 ─────────────────
+// k = 21 × 落速 / (600 × rate)  [480 单位空间 / song-ms] (见 maniaSkin.ts)
+// 600ms 是固定流速的时间基准; rate 补偿使墙钟过屏时间与落速显示一致。
+
 
 // ── 模块级逐帧状态 (无每帧分配; seek/大跳变时整体失效重置) ────────────────
 // keyPressAt/keyReleaseAt: 按键灯帧重启 + KeyD 80ms 交叉淡化 + LN 头释放调度
@@ -312,6 +257,53 @@ function greyFrame(frame: SkinFrame): SkinFrame {
 function judgeColor(judgement: string): string {
   const label = JUDGEMENT_BY_HIT[judgement];
   return (label && JUDGEMENT_COLORS[label]) || "#9aa0b4";
+}
+// ---- 偏差值标签 sprite: 白色描边只保留字形外部 + 彩色字心 ----
+// Canvas 的 strokeText 以轮廓为中心向内外各一半; 为只留外描边, 这里先按 2×外描边宽
+// 画白边, 再用字形本身 destination-out 掏掉内半, 最后把彩色字心画回去。
+// sprite 按 SS 超采样缓存, 热路径仅 drawImage (fs 量化到 0.01 单位作 key)。
+const OFFSET_LABEL_SS = 4;
+const OFFSET_LABEL_CACHE_MAX = 512;
+const offsetLabelCache = new Map<string, HTMLCanvasElement>();
+function offsetLabelSprite(text: string, color: string, fs: number): HTMLCanvasElement | null {
+  const key = fs.toFixed(2) + "|" + color + "|" + text;
+  const hit = offsetLabelCache.get(key);
+  if (hit) return hit;
+  const canvas = document.createElement("canvas");
+  const c = canvas.getContext("2d");
+  if (!c) return null;
+  const px = fs * OFFSET_LABEL_SS;
+  const font = "600 " + px + "px \"Segoe UI\", \"Microsoft YaHei\", sans-serif";
+  c.font = font;
+  const tw = Math.ceil(c.measureText(text).width);
+  // 外描边厚度 (单位空间); 比之前的居中白边再薄一点
+  const outer = Math.max(0.35, fs * 0.055) * OFFSET_LABEL_SS;
+  const pad = Math.ceil(outer) + 2;
+  const w = Math.max(1, tw + pad * 2);
+  const h = Math.max(1, Math.ceil(px * 1.8) + pad * 2);
+  canvas.width = w;
+  canvas.height = h;
+  c.font = font;
+  c.textAlign = "center";
+  c.textBaseline = "middle";
+  c.lineJoin = "round";
+  const cx = w / 2;
+  const cy = h / 2;
+  c.lineWidth = outer * 2;
+  c.strokeStyle = "rgba(255, 255, 255, 0.75)";
+  c.strokeText(text, cx, cy);
+  c.globalCompositeOperation = "destination-out";
+  c.fillStyle = "#000";
+  c.fillText(text, cx, cy);
+  c.globalCompositeOperation = "source-over";
+  c.fillStyle = color;
+  c.fillText(text, cx, cy);
+  if (offsetLabelCache.size >= OFFSET_LABEL_CACHE_MAX) {
+    const oldest = offsetLabelCache.keys().next().value;
+    if (oldest !== undefined) offsetLabelCache.delete(oldest);
+  }
+  offsetLabelCache.set(key, canvas);
+  return canvas;
 }
 
 // ── 精灵着色 (R8.5 tint 语义; 缓存结果, 热路径零分配) ────────────────────
@@ -461,21 +453,20 @@ export function drawPlayfield(
   ctx.save();
   ctx.scale(unitScale, unitScale);
   const hitY = layout.hitY;
-  // 速度源 Eff: replay 帧 y (EffectiveSpeed) 优先 → UI speed → 默认 12 (D2/D17 修正)
+  // 固定流速: 仅由落速 (Eff) 决定; 不读 timingPoints / BPM / SV。
+  // rate 用于 song-time 换算: 时钟按 rate 前进, 因此 k 要 ÷rate, 墙钟过屏时间恒定。
   const eff =
     opts.effSpeed !== undefined && opts.effSpeed > 0
       ? opts.effSpeed
       : Math.max(1, Math.min(40, opts.scrollSpeed || 12));
-  const model = scrollModelOf(opts.timingPoints);
-  const sNow = scrollPos(model, t);
-  const blNow = beatLengthAt(model, t);
-  const yOf = (noteTime: number): number =>
-    hitY + (21 / 1.6) * eff * (sNow - scrollPos(model, noteTime));
-  const timeForUnits = (units: number): number => (units * blNow) / ((21 / 1.6) * eff);
-  // 进屏锚定相位 (Obf000443 首条变换 StartTime = 滚到屏幕上缘 y=0 的时刻):
-  // yOf(noteTime)=0 ⇒ s(t*) = s(noteTime) − hitY/k; 头/单点锚 startTime, 尾锚 endTime
-  const enterAt = (noteTime: number): number =>
-    scrollTimeAt(model, scrollPos(model, noteTime) - hitY / ((21 / 1.6) * eff));
+  const rate = opts.rate !== undefined && opts.rate > 0 ? opts.rate : 1;
+  // archive 原 IL: Obf012143 = 21 × EffectiveSpeed × Δt / beatLength;
+  // Obf020593 在 play 中恒为 1 (舞台高 480), 故 21 直接是 480 空间常数, 不能再 ÷1.6。
+  const k = (21 * eff) / (STANDARD_BEAT_MS * rate); // 480 单位 / song-ms
+  const yOf = (noteTime: number): number => hitY + k * (t - noteTime);
+  const timeForUnits = (units: number): number => units / k;
+  // 进屏锚定相位 (滚到屏幕上缘 y=0 的时刻): noteTime − hitY/k
+  const enterAt = (noteTime: number): number => noteTime - hitY / k;
 
   const lazerMode = opts.lazerMode === true;
   const keyState = opts.keyState;
@@ -532,7 +523,7 @@ export function drawPlayfield(
   const brick = opts.brickDefault === true;
   const judgeVersion = opts.judgeVersion === "v2" ? "v2" : "v1";
   const entryMs = opts.windowMs;
-  const exitMs = opts.windowMs; // 对称保守窗 (scrollWindowMs 已含 SV 安全裕量)
+  const exitMs = opts.windowMs; // 对称保守窗 (scrollWindowMs 已含 rate 与余量)
 
   // ---- 背景 (舞台矩形 = [stageLeft, stageLeft+stageWidth] × [0,480]) ----
   ctx.fillStyle = "#0b0c12";
@@ -748,7 +739,7 @@ export function drawPlayfield(
     } else if (pressedNow) {
       let relT = st.keyReleaseAt[c] >= 0 ? st.keyReleaseAt[c] : t;
       if (relT < pressT) relT = pressT;
-      headY = hitY + (21 / 1.6) * eff * (scrollPos(model, t) - scrollPos(model, relT));
+      headY = hitY + k * (t - relT);
     } else {
       headY = yOf(o.startTimeMs);
     }
@@ -932,6 +923,22 @@ export function drawPlayfield(
     }
   }
 
+  // ---- 判定叠加层输入图形: 各部件自身帧高基准 (0 偏移居中) ----
+  // tick / LN 连线相对 yOf(actual) 上移自身帧高的一半: rice 用 note 帧,
+  // LN 头用 head 帧, LN 尾用 tail 帧 (与 lnGeom / noteTopOf 的取帧一致);
+  // 缺图回退沿用原 Math.max(4, col.width*0.32)。
+  const frameHFor = (phase: string, column: number, atMs: number, colWidth: number): number => {
+    const colEl = skin?.columns[column];
+    let anim: SkinAnim | null = null;
+    if (phase === "note_head") anim = colEl?.note ?? colEl?.head ?? null;
+    else if (phase === "hold_head") anim = colEl?.head ?? colEl?.note ?? null;
+    else anim = colEl?.tail ?? colEl?.head ?? colEl?.note ?? null;
+    const frame = anim ? animFrameEnter(anim, t, enterAt(atMs), lazerMode) : null;
+    return frame
+      ? frameHeightUnits(frame, colWidth, noteBase)
+      : Math.max(4, colWidth * 0.32);
+  };
+
   // ---- 判定 overlay (MRA 特有, re-anchored 到新布局; showInputJudges) ----
   // 虚线导轨 (每列中心, 判定线以上) + 物件判定描边 + 实际输入时刻 tick。
   // V2 尾端判定色带已按用户定案移除 (长条只保留描边); lazerMode 形参透传保留。
@@ -948,6 +955,48 @@ export function drawPlayfield(
       ctx.lineTo(x, hitY);
     }
     ctx.stroke();
+    ctx.restore();
+
+    // 长按按键连线 (2026-12-15 用户定): 同一长按的按下 tick 与松开 tick 之间
+    // 画竖线, 让两次输入直接读成一次长按。只在两端都有实际输入时刻且不为
+    // 同一点时绘制 (未按下 / 未松开 / 无实际时刻的 LN 不伪造连线)。
+    // 实色; 端点用平头 (butt) — 圆头帽会在线宽超过 tick 厚度时于两端多冒
+    // 出几像素。连线仍然只连接按下 tick 与松开 tick (不裁到物件时间范围)。
+    // 颜色规则: V1 = 整根面条的判定 (hold_tail.v1Judgement);
+    // V2 = 只按头判 (hold_head.judgement)。
+    ctx.save();
+    ctx.globalAlpha = 1;
+    ctx.lineCap = "butt";
+    const lineMinY = -4;
+    const lineMaxY = hitY + 4;
+    for (const o of objects) {
+      if (o.type !== "hold" || o.index === undefined) continue;
+      if (o.column < 0 || o.column >= n) continue;
+      const headEv = eidx.headByObject.get(o.index);
+      const tailEv = eidx.tailByObject.get(o.index);
+      if (!headEv || !tailEv) continue;
+      const pressMs = headEv.actualTimeMs;
+      const releaseMs = tailEv.actualTimeMs;
+      if (pressMs === undefined || releaseMs === undefined || pressMs === releaseMs) continue;
+      const col = layout.columns[o.column];
+      const endT = o.endTimeMs ?? o.startTimeMs;
+      // 输入图形同 tick 一起按自身帧高的一半上移 (0 偏移落在帧中心)
+      const yPress = yOf(pressMs) - frameHFor("hold_head", o.column, o.startTimeMs, col.width) / 2;
+      const yRelease = yOf(releaseMs) - frameHFor("hold_tail", o.column, endT, col.width) / 2;
+      const yTop = Math.min(yPress, yRelease);
+      const yBottom = Math.max(yPress, yRelease);
+      if (yBottom < lineMinY || yTop > lineMaxY) continue;
+      // V1 整条 LN 用合并判定色; V2 只按头判。
+      const color = judgeVersion === "v1"
+        ? tailEv.v1Judgement ?? tailEv.judgement
+        : headEv.judgement;
+      ctx.strokeStyle = judgeColor(color);
+      ctx.lineWidth = Math.max(2.4, col.width * 0.08);
+      ctx.beginPath();
+      ctx.moveTo(col.x + col.width / 2, Math.max(yTop, lineMinY));
+      ctx.lineTo(col.x + col.width / 2, Math.min(yBottom, lineMaxY));
+      ctx.stroke();
+    }
     ctx.restore();
 
     // 物件描边: 颜色 = 该输入的判定色; 严格在列内 (inset)。
@@ -975,7 +1024,7 @@ export function drawPlayfield(
       }
     }
     ctx.globalAlpha = 1;
-    // tick 窗口: y ∈ [-4, hitY+4] 对应的时间区间 (逐段滚动换算), 二分定位后顺序遍历
+    // tick 窗口: y ∈ [-4, hitY+4] 对应的时间区间 (固定流速线性换算), 二分定位后顺序遍历
     {
       const loMs = t - timeForUnits(4);
       const hiMs = t + timeForUnits(hitY + 4);
@@ -991,7 +1040,8 @@ export function drawPlayfield(
         // 仍照常画 (那是物件判定结果, 不是输入记录)。
         if (e.actualTimeMs === undefined) continue;
         const col = layout.columns[e.column];
-        const y = yOf(dtime);
+        // 0 偏移居中: tick 中心上移该部件自身帧高的一半
+        const y = yOf(dtime) - frameHFor(e.phase, e.column, e.objectTimeMs, col.width) / 2;
         // V1 hold tails tick in the combined whole-LN judgement colour
         const tick =
           judgeVersion === "v1" && e.phase === "hold_tail" && e.v1Judgement
@@ -1011,7 +1061,9 @@ export function drawPlayfield(
           if (p.timeMs > hiMs) break;
           if (p.column < 0 || p.column >= n) continue;
           const col = layout.columns[p.column];
-          const y = yOf(p.timeMs);
+          // 空按无自己的框: 按该列 rice note 帧高的一半上移
+          const y = yOf(p.timeMs) -
+            frameHFor("note_head", p.column, p.timeMs, col.width) / 2;
           ctx.fillRect(col.x + col.width * 0.18, y - 1.6, col.width * 0.64, 3.2);
         }
       }
@@ -1096,6 +1148,66 @@ export function drawPlayfield(
       }
     }
     ctx.globalAlpha = 1;
+    ctx.restore();
+  }
+
+  // ---- 偏差值标签 (showOffsets): 物件框中心, 独立于判定显示; 画在 tick 之上 ----
+  if (opts.showOffsets) {
+    ctx.save();
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.lineJoin = "round";
+    const fmtOffset = (v: number): string => {
+      // osu!stable .osr frame times are whole milliseconds: show whole ms.
+      const av = Math.round(Math.abs(v));
+      return (v < 0 && av !== 0 ? "-" : "+") + av.toFixed(0);
+    };
+    const drawOffsetLabel = (e: RenderEvents, o: ManiaObject): void => {
+      if (e.actualTimeMs === undefined || e.offsetMs === undefined) return;
+      if (e.phase !== "note_head" && e.phase !== "hold_head" && e.phase !== "hold_tail") return;
+      if (!Number.isFinite(e.offsetMs)) return;
+      // 无真实松开帧的 LN 尾 (actualTimeMs 为 pressTime 回退) 不标
+      if (e.phase === "hold_tail" && e.releaseRecorded === false) return;
+      const col = layout.columns[o.column];
+      const h = frameHFor(e.phase, e.column, e.objectTimeMs, col.width);
+      const cy = yOf(e.objectTimeMs) - h / 2;
+      if (cy < -h || cy > 480 + h) return;
+      const cx = col.x + col.width / 2;
+      const text = fmtOffset(e.offsetMs);
+      let fs = Math.max(7, Math.min(13, col.width * 0.24));
+      ctx.font = `600 ${fs}px "Segoe UI", "Microsoft YaHei", sans-serif`;
+      const tw = ctx.measureText(text).width;
+      const maxW = Math.max(8, col.width - 4);
+      if (tw > maxW) {
+        fs = Math.max(5, (fs * maxW) / tw);
+        ctx.font = `600 ${fs}px "Segoe UI", "Microsoft YaHei", sans-serif`;
+      }
+      // 偏移标签按早晚统一着色: 打早蓝, 打晚淡红, 0 灰; 白色仅外部描边.
+      const absMs = Math.round(Math.abs(e.offsetMs));
+      const labelColor =
+        absMs === 0 ? "#b8bfd0" : e.offsetMs < 0 ? "#57c8ff" : "#ff9b9b";
+      const sprite = offsetLabelSprite(text, labelColor, fs);
+      if (sprite) {
+        const inv = 1 / OFFSET_LABEL_SS;
+        ctx.drawImage(
+          sprite,
+          cx - (sprite.width * inv) / 2,
+          cy - (sprite.height * inv) / 2,
+          sprite.width * inv,
+          sprite.height * inv,
+        );
+      }
+    };
+    for (const o of objects) {
+      if (o.index === undefined) continue;
+      if (o.column < 0 || o.column >= n) continue;
+      const he = eidx.headByObject.get(o.index);
+      if (he) drawOffsetLabel(he, o);
+      if (o.type === "hold") {
+        const te = eidx.tailByObject.get(o.index);
+        if (te) drawOffsetLabel(te, o);
+      }
+    }
     ctx.restore();
   }
 

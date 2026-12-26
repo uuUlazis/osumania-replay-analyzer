@@ -23,7 +23,7 @@ echo.
 echo Reader exited. Output should be in:
 echo   %READER%\output\  (file name contains _6ef7c488)
 echo Next: copy that JSON into mania-replay-analyzer\test\sample\new\ and run
-echo   node scripts\bz_capture_postcheck.mjs "test\sample\new\<file>"
+echo   node versions\0.2.1\scripts\bz_capture_postcheck.mjs "test\sample\new\<file>"
 pause
 exit /b 0
 

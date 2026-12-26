@@ -49,6 +49,27 @@ const SCORES_FILTERS = [
   { name: "All Files", pattern: "*.*" },
 ];
 
+// 选择后校验文件后缀 (大小写不敏感)。系统对话框的 All Files 仍保留, 但用户
+// 选中不匹配的文件时不会写入输入框, 而是在文件面板内提示类型错误。
+const REPLAY_EXTS = [".osr"] as const;
+const BEATMAP_EXTS = [".osu"] as const;
+const AUDIO_EXTS = [".mp3", ".ogg", ".wav", ".flac", ".m4a"] as const;
+const SCORES_EXTS = [".db"] as const;
+
+function validateFileType(
+  path: string,
+  allowed: readonly string[],
+  label: string,
+): string | null {
+  const name = path.split(/[\\/]/).pop() || path;
+  const dot = name.lastIndexOf(".");
+  const ext = dot > 0 ? name.slice(dot).toLowerCase() : "";
+  if ((allowed as readonly string[]).includes(ext)) return null;
+  // 中文标签紧接正文; 以西文字母/数字结尾的标签 (scores.db) 留一个空格。
+  const gap = /[A-Za-z0-9]$/.test(label) ? " " : "";
+  return `${label}${gap}文件类型不正确（${name}）：请选择 ${allowed.join("、")} 文件`;
+}
+
 // lastScanMs 的语义 (时间戳 / 扫描耗时) 联调待定: 按量级自适应显示
 function lazerScanText(ms: number): string {
   if (ms > 1e12) {
@@ -151,10 +172,19 @@ export default function FileLoader({
   const pick = async (
     action: () => Promise<{ path?: string; code?: string }>,
     apply: (path: string | undefined) => void,
+    validate?: (path: string) => string | null,
   ) => {
     try {
+      setDialogError("");
       const res = await action();
       if (res.code === "DIALOG_CANCELLED") return;  // user closed the dialog
+      if (res.path && validate) {
+        const err = validate(res.path);
+        if (err) {
+          setDialogError(err);
+          return;  // 类型不符: 不覆盖当前已选路径
+        }
+      }
       apply(res.path);
     } catch (e) {
       setDialogError(e instanceof Error ? e.message : String(e));
@@ -164,11 +194,13 @@ export default function FileLoader({
     pick(
       () => api.dialogOpenFile("选择回放文件 (.osr)", REPLAY_FILTERS),
       (p) => setReplayPath(p ?? ""),
+      (p) => validateFileType(p, REPLAY_EXTS, "回放"),
     );
   const pickBeatmap = () =>
     pick(
       () => api.dialogOpenFile("选择谱面文件 (.osu)", BEATMAP_FILTERS),
       (p) => setBeatmapPath(p ?? ""),
+      (p) => validateFileType(p, BEATMAP_EXTS, "谱面"),
     );
   const pickSkin = () =>
     pick(
@@ -183,13 +215,20 @@ export default function FileLoader({
     pick(
       () => api.dialogOpenFile("选择音乐文件 (可选)", AUDIO_FILTERS),
       (p) => setAudioPath(p),
+      (p) => validateFileType(p, AUDIO_EXTS, "音乐"),
     );
 
   // scores.db loads immediately on pick (independent of 加载分析).
   const pickScores = async () => {
     try {
+      setDialogError("");
       const res = await api.dialogOpenFile("选择 osu! scores.db", SCORES_FILTERS);
       if (res.code === "DIALOG_CANCELLED" || !res.path) return;
+      const typeErr = validateFileType(res.path, SCORES_EXTS, "scores.db");
+      if (typeErr) {
+        setDialogError(typeErr);
+        return;
+      }
       setScoresPath(res.path);
       setScoresLoading(true);
       try {
@@ -403,20 +442,20 @@ export default function FileLoader({
     <div className="panel loader-panel">
       <h2>文件</h2>
       <div className="pick-row">
-        <button className="btn" onClick={pickReplay}>回放 .osr</button>
+        <button className="btn pick-btn" onClick={pickReplay}>回放 .osr</button>
         <span className="path" title={replayPath || resolvedPaths?.replayPath}>
           {replayPath || resolvedPaths?.replayPath || "未选择"}
         </span>
       </div>
       <div className="pick-row">
-        <button className="btn" onClick={pickBeatmap}>谱面 .osu</button>
+        <button className="btn pick-btn" onClick={pickBeatmap}>谱面 .osu</button>
         <span className="path" title={beatmapPath || resolvedPaths?.beatmapPath}>
           {beatmapPath || resolvedPaths?.beatmapPath || "未选择"}
         </span>
       </div>
       <div className="pick-row">
         <button
-          className="btn"
+          className="btn pick-btn"
           onClick={pickAudio}
           title={audioPath || resolvedPaths?.audioPath}
         >
@@ -428,7 +467,7 @@ export default function FileLoader({
       </div>
       <div className="pick-row half2">
         <div className="half">
-          <button className="btn" onClick={pickSkin} title={skinFolder}>
+          <button className="btn pick-btn" onClick={pickSkin} title={skinFolder}>
             {skinFolder ? "皮肤已选" : "皮肤(可选)"}
           </button>
           <span className="path" title={skinFolder}>
@@ -462,7 +501,7 @@ export default function FileLoader({
           <div className="pick-row half2">
             <div className="half">
               <button
-                className="btn"
+                className="btn pick-btn"
                 disabled={lazerBusy !== null}
                 onClick={pickLazerDir}
                 title="选择 osu!lazer 数据目录 (确认后立即扫描绑定)"
@@ -485,7 +524,7 @@ export default function FileLoader({
               </span>
             </div>
             <div className="half">
-              <button className="btn" onClick={pickSongs} title={songsPath}>
+            <button className="btn pick-btn" onClick={pickSongs} title={songsPath}>
                 {songsPath ? "Songs 已选" : "Songs 目录"}
               </button>
               <span className="path" title={songsPath}>
@@ -538,7 +577,7 @@ export default function FileLoader({
           <div className="pick-row half2">
             <div className="half">
               <button
-                className="btn"
+                className="btn pick-btn"
                 onClick={pickScores}
                 disabled={scoresLoading}
                 title={scoresPath}
@@ -551,7 +590,7 @@ export default function FileLoader({
             </div>
             <div className="half">
               <button
-                className="btn"
+                className="btn pick-btn"
                 onClick={pickDataR}
                 disabled={!scoresPath}
                 title={dataRPath || "选择 Data\\r 回放目录 (只读)"}
@@ -570,7 +609,7 @@ export default function FileLoader({
           <div className="pick-row half2">
             <div className="half">
               <button
-                className="btn"
+                className="btn pick-btn"
                 onClick={pickSongs}
                 title={songsPath}
               >

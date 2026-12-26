@@ -69,10 +69,13 @@ export interface SkinAnim {
 // 兼容别名 (旧 ManiaSkin 消费者类型)。
 export type SkinImageRef = SkinFrame;
 
-// ── 滚动模型 (A1 §5) ────────────────────────────────────────────────────
-// pxPerMs(t) = 21 × Eff / BL_eff(t); BL_eff = 未继承点 BL × SV(inherited: clamp(-bl,10,10000)/100)。
-// 速度源 Eff = replay 帧 y (EffectiveSpeed, DT/HT 因子已烘焙); 无 y 回退 UI speed, 再回退 12。
-// 渲染层不乘/除 rate: 播放时钟已按 rate 前进, 墙钟落速自然恒定 (stable §R5.5 定案)。
+// ── 标准滚动模型 (2026-12-25 用户定: 固定流速) ─────────────────────────
+// 忽略谱面 timing 点的 BPM 变化与 SV：滚动只由「落速」决定，所有谱面一致。
+// 以 600ms/拍 (BPM100) 为 song-time 基准；DT/HT 在渲染层用 rate 补偿，
+// 使墙钟过屏时间不随 rate 变化 (与 Transport 显示的 ms 一致)。
+// archive IL: Obf012143 = 21×EffectiveSpeed×Δt/beatLength (480 空间; 舞台高 480,
+// Obf020593=stageHeight/480=1) —— 21 不能再除以 1.6。
+export const STANDARD_BEAT_MS = 600;
 
 export interface TimingPointDto {
   timeMs: number;
@@ -80,61 +83,20 @@ export interface TimingPointDto {
   uninherited: boolean;
 }
 
-export interface ScrollSegment {
-  startMs: number;
-  beatLength: number; // 有效拍长 (已并 SV)
-}
-
-// stable ManiaHitObjectManager.Obf021378 的滚动段构建 (反编译源逐行对照):
-//  - 继承点: bl = 前一未继承 BL × clamp(-bl,10,10000)/100 (Obf001036.Obf012297);
-//  - 同刻点: 后者生效 (移除前一段);
-//  - 有效 BL 与前段相同: 合并 (不新增段);
-//  - 首段向前线性外推 (等价 stable 的负对齐首段; 只有 barline 需要对齐, 滚动不需)。
-export function buildScrollSegments(tps: TimingPointDto[] | null | undefined): ScrollSegment[] {
-  const segs: ScrollSegment[] = [];
-  if (tps && tps.length) {
-    let prevUninh = tps[0].beatLength; // stable: obf = list[0].beatLength
-    for (const tp of tps) {
-      let bl: number;
-      if (tp.beatLength < 0) {
-        const sv = Math.min(10000, Math.max(10, -tp.beatLength)) / 100;
-        bl = prevUninh * sv;
-      } else {
-        bl = tp.beatLength;
-        prevUninh = bl;
-      }
-      if (!(bl > 0)) continue;
-      // 同刻: 后者生效 (移除前段再比较)
-      if (segs.length > 0 && tp.timeMs <= segs[segs.length - 1].startMs) segs.pop();
-      if (segs.length === 0 || segs[segs.length - 1].beatLength !== bl) {
-        segs.push({ startMs: tp.timeMs, beatLength: bl });
-      }
-    }
-  }
-  if (segs.length === 0) segs.push({ startMs: 0, beatLength: 600 }); // 无 timing 点: BPM100 段 (lazer 11485 的同一基准)
-  return segs;
-}
-
-// 无 timing 上下文的显示近似 (Transport): 402×600/(21×s) — 按主导 BL=600ms(BPM100) 近似,
-// 换 BPM/SV 谱面的真实可视时间逐段变化; 裁剪窗勿直接用此值 (见 scrollWindowMs)。
+// 无 timing 上下文/固定流速下的全屏可视时间 (与 Transport 的 "(N ms)" 一致):
+// 480 单位空间的全高 = 480×600/(21×落速) ms (墙钟时间, rate 补偿后恒定)。
 export const MAX_TIME_RANGE = 11485;
 
 export function visibleTimeMs(scrollSpeed: number): number {
-  const s = Math.max(1, Math.min(40, scrollSpeed || 12)); // stable Eff 缺省 12 (D2 修正, 旧值 22)
-  // stable 常数 21 是 768px 空间; 480 单位空间的可视时间 = 480×1.6×BL/(21×Eff)
-  // 主导段近似 BL=600 (BPM100): = 768×600/(21×s) ≈ 2194/s
-  return (768 * 600) / (21 * s);
+  const s = Math.max(1, Math.min(40, scrollSpeed || 12)); // stable Eff 缺省 12
+  return (480 * STANDARD_BEAT_MS) / (21 * s);
 }
 
-// 保守裁剪窗 (song-ms): 按**最大**有效 BL 的全屏穿越时间 + 余量 —
-// 对任意 SV/换段都不得让音符凭空消失/残留 (SV 安全系数 = 直接取 max 而非倍数近似)。
-export function scrollWindowMs(effSpeed: number, tps: TimingPointDto[] | null | undefined): number {
+// 保守裁剪窗 (song-ms): 固定流速全屏穿越时间 × rate + 余量 (DT/HT 下 song-time 可视窗变长)。
+export function scrollWindowMs(effSpeed: number, rate = 1): number {
   const eff = effSpeed > 0 ? effSpeed : 12;
-  let maxBl = 600;
-  const segs = buildScrollSegments(tps);
-  for (const s of segs) if (s.beatLength > maxBl) maxBl = s.beatLength;
-  // ×1.6: 21 常数是 768px 空间, 480 单位空间可视窗 = 768×BL/(21×Eff)
-  return (768 * maxBl) / (21 * eff) + 200;
+  const r = rate > 0 ? rate : 1;
+  return (480 * STANDARD_BEAT_MS * r) / (21 * eff) + 200;
 }
 
 // ── skin.ini 词法 (stable Obf001310 + Section.cs + Skin.cs 逐条对照) ──────

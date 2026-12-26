@@ -61,8 +61,10 @@ export function fmtAcc(v: number | undefined | null): string {
 
 export default function AnalysisSummary({
   onOpenHandAnalysis,
+  onOpenAdvancedAnalysis,
 }: {
   onOpenHandAnalysis: () => void;
+  onOpenAdvancedAnalysis: () => void;
 }) {
   const snap = useSyncExternalStore(sessionStore.subscribe, sessionStore.get);
   const a = snap.analysis;
@@ -163,6 +165,13 @@ export default function AnalysisSummary({
           title="分析整局的左右手判定分布"
         >
           左右手分析
+        </button>
+        <button
+          className="btn"
+          onClick={onOpenAdvancedAnalysis}
+          title="查看整局的进阶数据分析"
+        >
+          进阶数据分析
         </button>
       </div>
       <table className="hits">

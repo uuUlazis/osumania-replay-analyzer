@@ -352,6 +352,7 @@ MatchResult matchReplayToObjects(const std::vector<ManiaHitObject>& objects,
             tail.offsetMs = static_cast<double>(note->pressTime) -
                             static_cast<double>(note->endTime);
         }
+        tail.releaseRecorded = note->releaseRecorded;
         // 非 ScoreV2：头尾是**一次**判定（stable 口径），整条 LN 用尾档着色。
         if (!options.scoreV2) tail.v1Judgement = tail.judgement;
 

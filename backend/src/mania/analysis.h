@@ -99,6 +99,46 @@ GlobalAnalysis analyzeMatch(const MatchResult& match, int keyCount);
 SegmentAnalysis analyzeSegment(const MatchResult& match, int keyCount,
                                int64_t startMs, int64_t endMs);
 
+// ---- Advanced analysis (POST /api/analysis/{sid}/advanced) ----
+// Multi-press ("多押") per-press-count aggregate: each chord's mean offset is
+// averaged once per qualifying chord (each chord has one vote); left/right
+// are the chord's own hand means averaged over chords with that hand present.
+struct MultiPressStats {
+    int pressCount = 0;
+    int64_t chordCount = 0;      // contributing chords (>= 1 valid offset)
+    double meanMs = 0.0;
+    double leftMeanMs = 0.0;
+    double rightMeanMs = 0.0;
+    int64_t leftChordCount = 0;  // chords contributing to leftMeanMs
+    int64_t rightChordCount = 0;
+};
+
+struct AdvancedAnalysis {
+    double tailMeanMs = 0.0;
+    int64_t tailCount = 0;
+    bool tailHasMean = false;
+    // Per-hand tail means. Hand attribution uses the played (post-remap)
+    // column and the shared centerToLeft setting, like multiPress / hands.
+    double tailLeftMeanMs = 0.0;
+    int64_t tailLeftCount = 0;
+    double tailRightMeanMs = 0.0;
+    int64_t tailRightCount = 0;
+    std::vector<MultiPressStats> multiPress;
+};
+
+// tailOffset: real-release, non-miss LN HoldTail offsets (V1 whole-LN judgement,
+// V2 tail judgement), range-filtered by tail.objectTimeMs (EndTime).
+// leftMeanMs/rightMeanMs split those same samples by hand (center column follows
+// centerToLeft); leftCount + rightCount == count.
+// multiPress: chords are built from chart objects (rice + LN heads, distinct
+// columns, same objectTimeMs); pressCount includes Miss / unpressed members;
+// threshold: <=4K 2+, 5-8K 3+, >=9K 4+; valid sample requires the head event's
+// judgement != Miss and an offsetMs; range-filtered by chord objectTimeMs.
+AdvancedAnalysis analyzeAdvanced(const MatchResult& match,
+                                 const std::vector<ManiaHitObject>& chartObjects,
+                                 int keyCount, bool centerToLeft,
+                                 bool hasRange, int64_t startMs, int64_t endMs);
+
 OffsetStats computeOffsetStats(const std::vector<double>& offsets);
 
 }  // namespace mra

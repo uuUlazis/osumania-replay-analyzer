@@ -17,7 +17,6 @@ import {
   loadManiaSkin,
   scrollWindowMs,
   type ManiaSkin,
-  type TimingPointDto,
 } from "../render/maniaSkin";
 import type { ManiaObject } from "../models/types";
 
@@ -113,12 +112,11 @@ export default function ReplayPreview({ brickDefault = false }: Props) {
       // 空按输入: 按下沿 ⊄ 事件 actualTimeMs (会话内缓存, 见 emptyPressesOf)
       const emptyPresses = emptyPressesOf(frames, events, keyCount2);
 
-      // 速度源 = UI 滑条 (playerStore.scrollSpeed): 会话载入时已用回放帧 y (Eff)
-      // 初始化, 拖动即覆盖 — 唯一来源。渲染层不乘/除 rate (播放时钟已按 rate 前进)。
+      // 固定流速: 只由落速滑条决定, 不随谱面 BPM/SV 变化。
       const eff = Math.max(1, Math.min(40, st.scrollSpeed || 12));
-      const timingPoints: TimingPointDto[] | undefined = s2.beatmap?.timingPoints;
-      // 保守裁剪窗: 按最大有效 BL 的全屏穿越时间 (SV 安全裕量), 入/出对称
-      const windowMs = scrollWindowMs(eff, timingPoints);
+      const rate = st.rate || 1;
+      // 保守裁剪窗: 固定流速全屏穿越时间 × rate + 余量
+      const windowMs = scrollWindowMs(eff, rate);
 
       // 皮肤未就绪 (会话已载入): 不画, 由灰屏遮罩接管
       if (s2.sessionId && !skinRef.current) return;
@@ -132,10 +130,10 @@ export default function ReplayPreview({ brickDefault = false }: Props) {
         skin: skinRef.current,
         scrollSpeed: st.scrollSpeed,
         effSpeed: eff,
-        timingPoints,
         windowMs,
-        rate: st.rate || 1,
+        rate,
         showInputJudges: st.judgementOnly || st.showInputJudges,
+        showOffsets: (st.judgementOnly || st.showInputJudges) && st.showOffsets,
         judgementOnly: st.judgementOnly,
         brickDefault,
         judgeVersion: judgeVersion2,
@@ -163,7 +161,7 @@ export default function ReplayPreview({ brickDefault = false }: Props) {
   );
 }
 // 二分裁剪: 入窗 = startTimeMs − t ≤ windowMs (head 最先入屏); 出窗 = endT − t ≥
-// −windowMs (对称保守, SV 大拍长段不掉音符)。maxHold 按数组引用 WeakMap 缓存,
+// −windowMs (对称保守, 固定流速+rate 余量, 不掉音符)。maxHold 按数组引用 WeakMap 缓存,
 // 免每帧全量扫描 (2026-10-26 性能定案的延伸)。
 const maxHoldCache = new WeakMap<ManiaObject[], number>();
 function maxHoldOf(objs: ManiaObject[]): number {

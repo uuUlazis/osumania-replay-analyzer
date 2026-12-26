@@ -1976,6 +1976,313 @@ static void testAnalysis() {
 }
 
 // ---- scores.db parser (synthetic byte stream) ----
+
+// ---- 进阶数据分析: 面尾 + 多押 (0.2.1) ----
+static HitEvent advHit(int objectIndex, int column, int64_t objectTimeMs,
+                       HitResult judgement, HitPhase phase,
+                       std::optional<int64_t> actualTimeMs = std::nullopt) {
+    HitEvent e;
+    e.objectIndex = objectIndex;
+    e.column = column;
+    e.objectTimeMs = objectTimeMs;
+    e.judgement = judgement;
+    e.phase = phase;
+    if (actualTimeMs) {
+        e.actualTimeMs = actualTimeMs;
+        e.offsetMs = static_cast<double>(*actualTimeMs - objectTimeMs);
+    }
+    return e;
+}
+
+static void testAdvancedTailStats() {
+    std::vector<ManiaHitObject> objs = {
+        hold(0, 1000, 2000), hold(1, 1500, 2500), hold(2, 3000, 4000),
+        hold(3, 4500, 5000), hold(4, 5500, 6000)};
+    MatchResult m;
+    auto addTail = [&](int objectIndex, int column, int64_t endTime,
+                       std::optional<int64_t> actual, HitResult j,
+                       std::optional<HitResult> v1, bool releaseRecorded) {
+        HoldJudgement h;
+        h.head = advHit(objectIndex, column, endTime - 500, HitResult::Perfect,
+                        HitPhase::HoldHead, std::nullopt);
+        h.tail = advHit(objectIndex, column, endTime, j, HitPhase::HoldTail,
+                        actual);
+        h.tail.v1Judgement = v1;
+        h.tail.releaseRecorded = releaseRecorded;
+        m.holds.push_back(h);
+    };
+    // obj0: earlier duplicate loses to final (final offset -10).
+    addTail(0, 0, 2000, 1800, HitResult::Perfect, HitResult::Perfect, true);
+    addTail(0, 0, 2000, 1990, HitResult::Great, HitResult::Great, true);
+    addTail(1, 1, 2500, 2520, HitResult::Perfect, HitResult::Perfect, true);
+    addTail(2, 2, 4000, 3990, HitResult::Miss, HitResult::Miss, true);
+    addTail(3, 3, 5000, 4500, HitResult::Perfect, HitResult::Perfect, false);
+    // V1 combined judgement says Miss even though the tail-only grade is not.
+    addTail(4, 4, 6000, 5995, HitResult::Great, HitResult::Miss, true);
+
+    AdvancedAnalysis a = analyzeAdvanced(m, objs, 7, false, false, 0, 0);
+    CHECK_EQ(a.tailCount, 2);
+    CHECK(a.tailHasMean);
+    CHECK(std::abs(a.tailMeanMs - 5.0) < 1e-9);
+    AdvancedAnalysis r1 = analyzeAdvanced(m, objs, 7, false, true, 2400, 4000);
+    CHECK_EQ(r1.tailCount, 1);
+    CHECK(std::abs(r1.tailMeanMs - 20.0) < 1e-9);
+    AdvancedAnalysis r0 = analyzeAdvanced(m, objs, 7, false, true, 0, 2001);
+    CHECK_EQ(r0.tailCount, 1);
+    CHECK(std::abs(r0.tailMeanMs + 10.0) < 1e-9);
+    AdvancedAnalysis empty = analyzeAdvanced(m, objs, 7, false, true, 2001, 2400);
+    CHECK_EQ(empty.tailCount, 0);
+    CHECK(!empty.tailHasMean);
+
+    // V2-like tail events: v1Judgement absent, independent tail judgement gates.
+    std::vector<ManiaHitObject> objs2 = {hold(1, 1000, 2000),
+                                         hold(2, 2500, 3000),
+                                         hold(3, 3500, 4000)};
+    MatchResult m2;
+    auto addV2Tail = [&](int objectIndex, int column, int64_t endTime,
+                         std::optional<int64_t> actual, HitResult j,
+                         bool releaseRecorded) {
+        HoldJudgement h;
+        h.tail = advHit(objectIndex, column, endTime, j, HitPhase::HoldTail,
+                        actual);
+        h.tail.releaseRecorded = releaseRecorded;
+        m2.holds.push_back(h);
+    };
+    addV2Tail(0, 1, 2000, 2012, HitResult::Good, true);      // +12
+    addV2Tail(1, 2, 3000, 2990, HitResult::Miss, true);      // miss
+    addV2Tail(2, 3, 4000, 3500, HitResult::Perfect, false);  // fallback
+    AdvancedAnalysis v2 = analyzeAdvanced(m2, objs2, 7, false, false, 0, 0);
+    CHECK_EQ(v2.tailCount, 1);
+    CHECK(std::abs(v2.tailMeanMs - 12.0) < 1e-9);
+}
+
+// 面尾样本按左右手拆分: played column + shared centerToLeft, same valid
+// sample criteria as the overall tail mean (real release, non-miss tail).
+static void testAdvancedTailHands() {
+    std::vector<ManiaHitObject> objs = {
+        hold(0, 1000, 2000), hold(2, 1500, 2500), hold(3, 2000, 3000),
+        hold(4, 2500, 3500), hold(5, 3000, 4000), hold(6, 3500, 4500)};
+    MatchResult m;
+    auto addTail = [&](int objectIndex, int column, int64_t endTime,
+                       std::optional<int64_t> actual, HitResult j,
+                       bool releaseRecorded) {
+        HoldJudgement h;
+        h.tail = advHit(objectIndex, column, endTime, j, HitPhase::HoldTail,
+                        actual);
+        h.tail.releaseRecorded = releaseRecorded;
+        m.holds.push_back(h);
+    };
+    addTail(0, 0, 2000, 2005, HitResult::Perfect, true);   // left +5
+    addTail(1, 2, 2500, 2483, HitResult::Perfect, true);   // left -17
+    addTail(2, 3, 3000, 3011, HitResult::Perfect, true);   // center +11
+    addTail(3, 4, 3500, 3523, HitResult::Perfect, true);   // right +23
+    addTail(4, 5, 4000, 4000, HitResult::Miss, true);      // miss excluded
+    addTail(5, 6, 4500, 4500, HitResult::Perfect, false);  // no release
+
+    AdvancedAnalysis a = analyzeAdvanced(m, objs, 7, false, false, 0, 0);
+    CHECK_EQ(a.tailCount, 4);
+    CHECK(std::abs(a.tailMeanMs - 5.5) < 1e-9);
+    CHECK_EQ(a.tailLeftCount, 2);
+    CHECK(std::abs(a.tailLeftMeanMs + 6.0) < 1e-9);
+    CHECK_EQ(a.tailRightCount, 2);
+    CHECK(std::abs(a.tailRightMeanMs - 17.0) < 1e-9);
+
+    // 7K center col3 follows the switch; the overall mean is unchanged.
+    AdvancedAnalysis ctl = analyzeAdvanced(m, objs, 7, true, false, 0, 0);
+    CHECK_EQ(ctl.tailCount, 4);
+    CHECK(std::abs(ctl.tailMeanMs - 5.5) < 1e-9);
+    CHECK_EQ(ctl.tailLeftCount, 3);
+    CHECK(std::abs(ctl.tailLeftMeanMs + 1.0 / 3.0) < 1e-9);
+    CHECK_EQ(ctl.tailRightCount, 1);
+    CHECK(std::abs(ctl.tailRightMeanMs - 23.0) < 1e-9);
+
+    // Range is still filtered by tail time; buckets partition that range.
+    AdvancedAnalysis rng = analyzeAdvanced(m, objs, 7, false, true, 2500, 3500);
+    CHECK_EQ(rng.tailCount, 2);
+    CHECK_EQ(rng.tailLeftCount, 1);
+    CHECK(std::abs(rng.tailLeftMeanMs + 17.0) < 1e-9);
+    CHECK_EQ(rng.tailRightCount, 1);
+    CHECK(std::abs(rng.tailRightMeanMs - 11.0) < 1e-9);
+
+    // Only a left tail in range: right hand reports no samples (mean stays 0).
+    AdvancedAnalysis leftOnly =
+        analyzeAdvanced(m, objs, 7, false, true, 2000, 2500);
+    CHECK_EQ(leftOnly.tailCount, 1);
+    CHECK_EQ(leftOnly.tailLeftCount, 1);
+    CHECK(std::abs(leftOnly.tailLeftMeanMs - 5.0) < 1e-9);
+    CHECK_EQ(leftOnly.tailRightCount, 0);
+    CHECK_EQ(leftOnly.tailRightMeanMs, 0.0);
+}
+
+static void testAdvancedMultiPress() {
+    std::vector<ManiaHitObject> objs;
+    MatchResult m;
+    auto addNote = [&](int col, int64_t t, std::optional<int64_t> actual,
+                       HitResult j = HitResult::Perfect) {
+        const int idx = static_cast<int>(objs.size());
+        objs.push_back(note(col, t));
+        m.events.push_back(
+            advHit(idx, col, t, j, HitPhase::NoteHead, actual));
+    };
+    addNote(0, 1000, 1010);  // +10
+    addNote(1, 1000, 1000);  // 0
+    addNote(4, 1000, 990);   // -10
+    addNote(0, 1500, 1500);
+    addNote(3, 1500, 1500);  // 2押 below the 7K threshold (3+)
+    addNote(0, 2000, 2020);  // +20
+    addNote(1, 2000, std::nullopt, HitResult::Miss);
+    addNote(2, 2000, 2000);  // 0
+    addNote(3, 2000, 2030);  // +30
+    addNote(0, 3000, std::nullopt, HitResult::Miss);
+    addNote(1, 3000, std::nullopt, HitResult::Miss);
+    addNote(2, 3000, std::nullopt, HitResult::Miss);  // all-miss 3押: no row
+    const int hi = static_cast<int>(objs.size());
+    objs.push_back(hold(0, 4000, 5000));
+    m.events.push_back(advHit(hi, 0, 4000, HitResult::Perfect,
+                              HitPhase::HoldHead, 4005));  // +5
+    addNote(1, 4000, 4015);                                // +15
+    addNote(4, 4000, 3995);                                // -5
+    // LN tail at 5000 is not a chord member: notes at 5000 form only 2押 (<3).
+    m.events.push_back(advHit(hi, 0, 5000, HitResult::Perfect,
+                              HitPhase::HoldTail, 5000));
+    addNote(1, 5000, 5007);
+    addNote(2, 5000, 5002);
+    addNote(0, 6000, std::nullopt, HitResult::Miss);
+    addNote(1, 6000, 6030);  // +30
+    addNote(5, 6000, 6000);  // 0
+
+    AdvancedAnalysis a = analyzeAdvanced(m, objs, 7, false, false, 0, 0);
+    CHECK_EQ(a.multiPress.size(), 2u);
+    if (a.multiPress.size() == 2) {
+        const MultiPressStats& r3 = a.multiPress[0];
+        CHECK_EQ(r3.pressCount, 3);
+        CHECK_EQ(r3.chordCount, 3);  // 1000, 4000, 6000
+        CHECK(std::abs(r3.meanMs - 20.0 / 3.0) < 1e-9);
+        CHECK(std::abs(r3.leftMeanMs - 15.0) < 1e-9);
+        CHECK(std::abs(r3.rightMeanMs + 5.0) < 1e-9);
+        CHECK_EQ(r3.leftChordCount, 3);
+        CHECK_EQ(r3.rightChordCount, 3);
+        const MultiPressStats& r4 = a.multiPress[1];
+        CHECK_EQ(r4.pressCount, 4);
+        CHECK_EQ(r4.chordCount, 1);
+        CHECK(std::abs(r4.meanMs - 50.0 / 3.0) < 1e-9);
+        CHECK(std::abs(r4.leftMeanMs - 10.0) < 1e-9);
+        CHECK(std::abs(r4.rightMeanMs - 30.0) < 1e-9);
+    }
+    AdvancedAnalysis rng =
+        analyzeAdvanced(m, objs, 7, false, true, 2000, 3000);
+    CHECK_EQ(rng.multiPress.size(), 1u);
+    if (rng.multiPress.size() == 1) {
+        CHECK_EQ(rng.multiPress[0].pressCount, 4);
+        CHECK_EQ(rng.multiPress[0].chordCount, 1);
+    }
+    // 7K center col3: centerToLeft reroutes the whole 4押 chord to the left.
+    AdvancedAnalysis ctl = analyzeAdvanced(m, objs, 7, true, false, 0, 0);
+    CHECK_EQ(ctl.multiPress.size(), 2u);
+    if (ctl.multiPress.size() == 2) {
+        const MultiPressStats& r4 = ctl.multiPress[1];
+        CHECK_EQ(r4.pressCount, 4);
+        CHECK(std::abs(r4.leftMeanMs - 50.0 / 3.0) < 1e-9);
+        CHECK_EQ(r4.leftChordCount, 1);
+        CHECK_EQ(r4.rightChordCount, 0);
+        CHECK_EQ(r4.rightMeanMs, 0.0);
+    }
+}
+
+static void testAdvancedMultiPressThresholds() {
+    for (int kc : {4, 5, 8, 9}) {
+        std::vector<ManiaHitObject> objs;
+        MatchResult m;
+        auto addNote = [&](int col, int64_t t, int off) {
+            const int idx = static_cast<int>(objs.size());
+            objs.push_back(note(col, t));
+            m.events.push_back(advHit(idx, col, t, HitResult::Perfect,
+                                      HitPhase::NoteHead, t + off));
+        };
+        addNote(0, 500, 1);  // 1押 never qualifies
+        addNote(0, 1000, 2); addNote(1, 1000, 4);                 // mean 3
+        addNote(0, 2000, 2); addNote(1, 2000, 4); addNote(2, 2000, 6);   // 4
+        addNote(0, 3000, 2); addNote(1, 3000, 4); addNote(2, 3000, 6);
+        addNote(3, 3000, 8);                                      // mean 5
+        AdvancedAnalysis a = analyzeAdvanced(m, objs, kc, false, false, 0, 0);
+        const int first = kc <= 4 ? 2 : (kc <= 8 ? 3 : 4);
+        CHECK_EQ(a.multiPress.size(),
+                 static_cast<size_t>(5 - first));  // rows first..4
+        for (size_t i = 0; i < a.multiPress.size(); ++i) {
+            CHECK_EQ(a.multiPress[i].pressCount, first + static_cast<int>(i));
+            CHECK(std::abs(a.multiPress[i].meanMs -
+                           static_cast<double>(first + i + 1)) < 1e-9);
+        }
+    }
+}
+
+static void testAdvancedMultiPressUnpressedLnHead() {
+    std::vector<ManiaHitObject> objs = {hold(0, 1000, 2000), note(1, 1000),
+                                        note(2, 1000)};
+    MatchResult m;
+    // No head event for object 0 (LN head never pressed): it must still count
+    // as the 3rd member of this 5K chord (threshold 3).
+    m.events.push_back(advHit(1, 1, 1000, HitResult::Perfect,
+                              HitPhase::NoteHead, 1010));  // left +10
+    m.events.push_back(advHit(2, 2, 1000, HitResult::Perfect,
+                              HitPhase::NoteHead, 1020));  // center -> right
+    AdvancedAnalysis a = analyzeAdvanced(m, objs, 5, false, false, 0, 0);
+    CHECK_EQ(a.multiPress.size(), 1u);
+    if (a.multiPress.size() == 1) {
+        const MultiPressStats& r = a.multiPress[0];
+        CHECK_EQ(r.pressCount, 3);
+        CHECK_EQ(r.chordCount, 1);
+        CHECK(std::abs(r.meanMs - 15.0) < 1e-9);
+        CHECK(std::abs(r.leftMeanMs - 10.0) < 1e-9);
+        CHECK(std::abs(r.rightMeanMs - 20.0) < 1e-9);
+    }
+    AdvancedAnalysis b = analyzeAdvanced(m, objs, 5, true, false, 0, 0);
+    CHECK_EQ(b.multiPress.size(), 1u);
+    if (b.multiPress.size() == 1) {
+        const MultiPressStats& r = b.multiPress[0];
+        CHECK_EQ(r.pressCount, 3);
+        CHECK(std::abs(r.meanMs - 15.0) < 1e-9);
+        CHECK(std::abs(r.leftMeanMs - 15.0) < 1e-9);
+        CHECK_EQ(r.leftChordCount, 1);
+        CHECK_EQ(r.rightChordCount, 0);
+    }
+}
+
+static void testAdvancedReleaseRecordedFromMatcher() {
+    std::vector<ManiaHitObject> objs = {hold(0, 1000, 2000)};
+    MatchOptions opt;
+    opt.windows = ManiaWindows::fromOD(8.0);
+    std::vector<ReplayFrame> f1 = {
+        frame(0, 0, 0), frame(1000, 1u << 0, 0), frame(1980, 0, 1u << 0)};
+    MatchResult r1 = matchReplayToObjects(objs, 4, f1, opt);
+    CHECK_EQ(r1.holds.size(), 1u);
+    if (r1.holds.size() == 1) {
+        CHECK(r1.holds[0].tail.releaseRecorded);
+        CHECK(r1.holds[0].tail.offsetMs &&
+              std::abs(*r1.holds[0].tail.offsetMs + 20.0) < 1e-9);
+        AdvancedAnalysis a1 =
+            analyzeAdvanced(r1, objs, 4, false, false, 0, 0);
+        CHECK_EQ(a1.tailCount, 1);
+        CHECK(std::abs(a1.tailMeanMs + 20.0) < 1e-9);
+    }
+    // Replay ends while still holding: projection falls back to pressTime and
+    // releaseRecorded is false -> no tail-offset sample.
+    std::vector<ReplayFrame> f2 = {
+        frame(0, 0, 0), frame(1000, 1u << 0, 0), frame(2500, 1u << 0, 0)};
+    MatchResult r2 = matchReplayToObjects(objs, 4, f2, opt);
+    CHECK_EQ(r2.holds.size(), 1u);
+    if (r2.holds.size() == 1) {
+        CHECK(!r2.holds[0].tail.releaseRecorded);
+        CHECK(r2.holds[0].tail.actualTimeMs.has_value());
+        CHECK_EQ(*r2.holds[0].tail.actualTimeMs, 1000);
+        AdvancedAnalysis a2 =
+            analyzeAdvanced(r2, objs, 4, false, false, 0, 0);
+        CHECK_EQ(a2.tailCount, 0);
+        CHECK(!a2.tailHasMean);
+    }
+}
+
+
 static void put8(std::string& b, uint8_t v) { b.push_back(static_cast<char>(v)); }
 static void put16(std::string& b, uint16_t v) {
     for (int i = 0; i < 2; ++i)
@@ -2172,6 +2479,12 @@ int main() {
     run("legacyOdCarrier", testLegacyOdCarrier);
     run("stats", testStats);
     run("analysis", testAnalysis);
+    run("advancedTailStats", testAdvancedTailStats);
+    run("advancedTailHands", testAdvancedTailHands);
+    run("advancedMultiPress", testAdvancedMultiPress);
+    run("advancedMultiPressThresholds", testAdvancedMultiPressThresholds);
+    run("advancedMultiPressUnpressedLnHead", testAdvancedMultiPressUnpressedLnHead);
+    run("advancedReleaseRecordedFromMatcher", testAdvancedReleaseRecordedFromMatcher);
     run("scoresDb", testScoresDb);
 
     if (g_failures == 0) {

@@ -121,6 +121,21 @@ export const api = {
         ...(startMs != null && endMs != null ? { startMs, endMs } : {}),
       },
     ),
+  // 进阶数据分析: 面尾平均偏移 + 多押平均偏移 (startMs/endMs 同时给 = 选段)
+  advanced: (
+    sid: string,
+    centerToLeft: boolean,
+    startMs?: number,
+    endMs?: number,
+  ) =>
+    call<import("../models/types").AdvancedAnalysisResponse>(
+      "POST",
+      `/api/analysis/${sid}/advanced`,
+      {
+        centerToLeft,
+        ...(startMs != null && endMs != null ? { startMs, endMs } : {}),
+      },
+    ),
   // 输入异常检索: threshold = 相邻按键间隔阈值 (ms, 0..100 整数)
   inputAnomalies: (sid: string, threshold: number) =>
     call<import("../models/types").InputAnomalyResponse>(
@@ -150,6 +165,8 @@ export const api = {
       scores?: string; dataR?: string; songs?: string; skin?: string;
       volume?: number;
       showInputJudges?: boolean;
+      // 回放预览: 在物件框中心显示偏差值 (default false, persisted)
+      showOffsets?: boolean;
       debugLog?: boolean;
       scoreColWidths?: number[];
       // Phase L1: 数据源模式 + lazer 数据目录 (后端按需透传, 缺省时前端用默认值)
