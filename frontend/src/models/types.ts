@@ -80,11 +80,37 @@ export interface AccuracyDetail {
   pairwise: AccuracyPair;
 }
 
+// Cross-mode recalculation issue (backend-provided structured token).
+export interface RecalcIssue {
+  code: "mod" | "custom_rate" | "missing_mod_info" | string;
+  mod?: string;
+}
+export interface RecalcSupport {
+  ok: boolean;
+  unsupported: RecalcIssue[];
+}
+
 export interface AnalysisSummary {
   counts: JudgementCounts;
   rulesProfile: "v1" | "v2";
-  // 成绩来源 (Phase L1): "stable" (缺省, 兼容旧后端) | "lazer"
+  // 当前生效的判定口径 (active judgement profile). 原生加载时等于来源;
+  // 跨模式重算后等于目标口径. 旧后端缺省视为 stable.
   scoreSource?: "stable" | "lazer";
+  // 原始回放来源 (stable / lazer), 重算后用于展示来源标注.
+  sourceMode?: "stable" | "lazer";
+  // true: 当前分析由跨模式重算得到 (声明计数不再参与对账).
+  recalculated?: boolean;
+  // true: 同源口径开关 (stable V1/V2 或 lazer CL/无CL) 使当前口径偏离原始口径.
+  profileConverted?: boolean;
+  // 原始 stable 判定口径 (仅 stable 来源; lazer 来源为 null).
+  sourceRulesProfile?: "v1" | "v2" | null;
+  // 当前 lazer 引擎 classic 状态; lazerSv2 = 当前 lazer 引擎带 SV2 (压制 CL 窗口).
+  lazerClassic?: boolean;
+  lazerSv2?: boolean;
+  // 当前口径的算法重算分数与最大 Combo (切换口径后展示).
+  recomputed?: { score: number; maxCombo: number } | null;
+  // 当前回放对两个目标口径的可重算性; 不可等价时列出结构化 issues.
+  recalcSupport?: { stable: RecalcSupport; lazer: RecalcSupport };
   // lazer 局附加信息 (scoreSource === "lazer" 时由后端给出)
   lazer?: LazerSummaryInfo;
   // lazer 尾块 mods 原列表 (acronym + settings; 小数倍率/IN/RD 等透传显示)
@@ -366,6 +392,10 @@ export const LAZER_JUDGEMENTS: JudgementLabel[] = [
 // ---- lazer 数据通道 (osu!lazer, Phase L1) ----
 // 顶栏 stable/lazer 模式开关 (持久化到 last_state 键 scoreSourceMode)
 export type ScoreSourceMode = "stable" | "lazer";
+// 总览 ACC 旁同源口径开关的目标状态 (直接切换, 不弹确认窗)
+export type RulesSwitchTarget =
+  | { kind: "stable"; rules: "v1" | "v2" }
+  | { kind: "lazer"; classic: boolean };
 // lazer 成绩判定计数的来源: json = realm 精确六档; ushort = 尾块缺失时的
 // stable 兼容近似 (仅 300/100/50/miss 四档可得, 200/good 等按 stable 规则近似)
 export type LazerCountsSource = "json" | "ushort";
@@ -528,3 +558,27 @@ export const KEY_MOD_NAMES: [number, string][] = [
   [1 << 15, "4K"], [1 << 16, "5K"], [1 << 17, "6K"], [1 << 18, "7K"],
   [1 << 19, "8K"], [1 << 24, "9K"],
 ];
+
+// ---- 应用内更新 (POST /api/update/check, 仅用户手动检查) ----
+export interface UpdateAsset {
+  name: string;
+  url: string;
+  size: number;
+  sha256: string;
+}
+
+export interface UpdateInfo {
+  currentVersion: string;
+  latestVersion: string;
+  hasUpdate: boolean;
+  releaseUrl: string;
+  releaseNotes: string;
+  asset: UpdateAsset | null;
+  canInstall: boolean;
+}
+
+export interface UpdatePrepareResult {
+  version: string;
+  ready: boolean;
+  size: number;
+}

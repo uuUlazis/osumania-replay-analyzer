@@ -1,5 +1,6 @@
 // Typed fetch helpers for the local HTTP API.
 import type { ApiResponse } from "../models/types";
+import { t } from "../i18n";
 
 export class ApiError extends Error {
   code: string;
@@ -27,7 +28,10 @@ async function call<T>(
     // surface a readable error instead of a raw parse failure.
     throw new ApiError(
       "EMPTY_RESPONSE",
-      "服务器返回空响应 (HTTP " + res.status + " " + res.statusText + ")",
+      t("服务器返回空响应 (HTTP {status} {statusText})", {
+        status: res.status,
+        statusText: res.statusText,
+      }),
     );
   }
   if (!json.ok) throw new ApiError(json.error.code, json.error.message);
@@ -39,7 +43,7 @@ export const api = {
   post: <T>(path: string, body: unknown) => call<T>("POST", path, body),
   health: () => call<{ status: string }>("GET", "/api/health"),
   appInfo: () =>
-    call<{ name: string; apiVersion: number; platform: string }>(
+    call<{ name: string; apiVersion: number; platform: string; version: string }>(
       "GET",
       "/api/app/info",
     ),
@@ -65,6 +69,33 @@ export const api = {
       skinFolder,
       audioPath,
     }),
+  // 跨模式重算: 同一会话/回放/谱面/帧, 用目标引擎重新判定; stable 目标需选 V1/V2.
+  recalculate: (
+    sessionId: string,
+    target: import("../models/types").ScoreSourceMode,
+    stableRules?: "v1" | "v2",
+  ) =>
+    call<{
+      sessionId: string;
+      target: import("../models/types").ScoreSourceMode;
+      stableRules: "v1" | "v2" | null;
+    }>("POST", `/api/replays/${encodeURIComponent(sessionId)}/recalculate`, {
+      target,
+      ...(target === "stable" ? { stableRules } : {}),
+    }),
+  // 同源口径切换: stable V1/V2 (复用会话内两套已算结果) 与 lazer classic (重跑 lazer 引擎)
+  setStableRules: (sessionId: string, rules: "v1" | "v2") =>
+    call<{ sessionId: string; rulesProfile: "v1" | "v2" }>(
+      "POST",
+      `/api/replays/${encodeURIComponent(sessionId)}/stable-rules`,
+      { rules },
+    ),
+  setLazerClassic: (sessionId: string, classic: boolean) =>
+    call<{ sessionId: string; lazerClassic: boolean }>(
+      "POST",
+      `/api/replays/${encodeURIComponent(sessionId)}/lazer-classic`,
+      { classic },
+    ),
   replayMetadata: (sid: string) =>
     call<import("../models/types").ReplayMetadata>(
       "GET",
@@ -178,6 +209,8 @@ export const api = {
       handCenterToLeft?: boolean;
       // 预览落速 (lazer mania scale 1..40)
       scrollSpeed?: number;
+      // 界面语言 (zh | en)
+      language?: "zh" | "en";
     }>("GET", "/api/last-state"),
   saveLastState: (patch: Record<string, string | number | boolean | null | number[]>) =>
     call("POST", "/api/last-state", patch),
@@ -226,4 +259,18 @@ export const api = {
       audioPath?: string | null;
       beatmapMd5: string;
     }>("POST", "/api/lazer/load-replay", { file }),
+  // ---- 应用内更新 (仅用户手动检查; 联网由后端 WinHTTP 访问 GitHub) ----
+  updateCheck: () =>
+    call<import("../models/types").UpdateInfo>("POST", "/api/update/check", {}),
+  updatePrepare: (version: string) =>
+    call<import("../models/types").UpdatePrepareResult>(
+      "POST",
+      "/api/update/prepare",
+      { version },
+    ),
+  // 成功后后端会退出并启动更新 helper, 响应可能中断 (由调用方按重启处理)
+  updateApply: (version: string) =>
+    call<{ restarting: true }>("POST", "/api/update/apply", { version }),
+  openRelease: (url: string) =>
+    call<Record<string, never>>("POST", "/api/update/open-release", { url }),
 };

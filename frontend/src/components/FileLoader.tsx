@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "../api/client";
+import { useT, t as translate, type MessageKey } from "../i18n";
 
 interface Props {
   mode: import("../models/types").ScoreSourceMode;
@@ -56,18 +57,31 @@ const BEATMAP_EXTS = [".osu"] as const;
 const AUDIO_EXTS = [".mp3", ".ogg", ".wav", ".flac", ".m4a"] as const;
 const SCORES_EXTS = [".db"] as const;
 
+type FileKind = "replay" | "beatmap" | "audio" | "scores";
+type FileTypeError = { kind: FileKind; name: string };
+type DialogError = string | FileTypeError | null;
+const FILE_TYPE_ERROR: Record<FileKind, MessageKey> = {
+  replay: "回放文件类型不正确（{name}）：请选择 .osr 文件",
+  beatmap: "谱面文件类型不正确（{name}）：请选择 .osu 文件",
+  audio: "音乐文件类型不正确（{name}）：请选择 .mp3、.ogg、.wav、.flac、.m4a 文件",
+  scores: "scores.db 文件类型不正确（{name}）：请选择 .db 文件",
+};
+
 function validateFileType(
   path: string,
   allowed: readonly string[],
-  label: string,
-): string | null {
+  kind: FileKind,
+): FileTypeError | null {
   const name = path.split(/[\\/]/).pop() || path;
   const dot = name.lastIndexOf(".");
   const ext = dot > 0 ? name.slice(dot).toLowerCase() : "";
   if ((allowed as readonly string[]).includes(ext)) return null;
-  // 中文标签紧接正文; 以西文字母/数字结尾的标签 (scores.db) 留一个空格。
-  const gap = /[A-Za-z0-9]$/.test(label) ? " " : "";
-  return `${label}${gap}文件类型不正确（${name}）：请选择 ${allowed.join("、")} 文件`;
+  // 保存结构化错误, 渲染时按当前语言格式化 (切换语言不会残留旧语言提示)。
+  return { kind, name };
+}
+
+function formatTypeError(e: FileTypeError): string {
+  return translate(FILE_TYPE_ERROR[e.kind], { name: e.name });
 }
 
 // lastScanMs 的语义 (时间戳 / 扫描耗时) 联调待定: 按量级自适应显示
@@ -75,13 +89,12 @@ function lazerScanText(ms: number): string {
   if (ms > 1e12) {
     const d = new Date(ms);
     const p = (n: number) => String(n).padStart(2, "0");
-    return (
-      "上次扫描 " + d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" +
-      p(d.getDate()) + " " + p(d.getHours()) + ":" + p(d.getMinutes()) + ":" +
-      p(d.getSeconds())
-    );
+    const date =
+      d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate()) +
+      " " + p(d.getHours()) + ":" + p(d.getMinutes()) + ":" + p(d.getSeconds());
+    return translate("上次扫描 {date}", { date });
   }
-  return "上次扫描耗时 " + ms + " ms";
+  return translate("上次扫描耗时 {ms} ms", { ms });
 }
 
 export default function FileLoader({
@@ -98,6 +111,7 @@ export default function FileLoader({
   anomalyEnabled,
   onOpenAnomalies,
 }: Props) {
+  const t = useT();
   const [replayPath, setReplayPath] = useState("");
   const [beatmapPath, setBeatmapPath] = useState("");
   const [skinFolder, setSkinFolder] = useState<string | undefined>();
@@ -110,7 +124,7 @@ export default function FileLoader({
   const [songsAuto, setSongsAuto] = useState(false);
   const [songsHint, setSongsHint] = useState("");
   const [scoresLoading, setScoresLoading] = useState(false);
-  const [dialogError, setDialogError] = useState("");
+  const [dialogError, setDialogError] = useState<DialogError>(null);
   const [lastPaths, setLastPaths] = useState<
     { scores: string; dataR: string; songs: string } | null
   >(null);
@@ -172,10 +186,10 @@ export default function FileLoader({
   const pick = async (
     action: () => Promise<{ path?: string; code?: string }>,
     apply: (path: string | undefined) => void,
-    validate?: (path: string) => string | null,
+    validate?: (path: string) => FileTypeError | null,
   ) => {
     try {
-      setDialogError("");
+      setDialogError(null);
       const res = await action();
       if (res.code === "DIALOG_CANCELLED") return;  // user closed the dialog
       if (res.path && validate) {
@@ -192,19 +206,19 @@ export default function FileLoader({
   };
   const pickReplay = () =>
     pick(
-      () => api.dialogOpenFile("选择回放文件 (.osr)", REPLAY_FILTERS),
+      () => api.dialogOpenFile(t("选择回放文件 (.osr)"), REPLAY_FILTERS),
       (p) => setReplayPath(p ?? ""),
-      (p) => validateFileType(p, REPLAY_EXTS, "回放"),
+      (p) => validateFileType(p, REPLAY_EXTS, "replay"),
     );
   const pickBeatmap = () =>
     pick(
-      () => api.dialogOpenFile("选择谱面文件 (.osu)", BEATMAP_FILTERS),
+      () => api.dialogOpenFile(t("选择谱面文件 (.osu)"), BEATMAP_FILTERS),
       (p) => setBeatmapPath(p ?? ""),
-      (p) => validateFileType(p, BEATMAP_EXTS, "谱面"),
+      (p) => validateFileType(p, BEATMAP_EXTS, "beatmap"),
     );
   const pickSkin = () =>
     pick(
-      () => api.dialogOpenFolder("选择皮肤文件夹 (可选)"),
+      () => api.dialogOpenFolder(t("选择皮肤文件夹 (可选)")),
       (p) => {
         setSkinFolder(p);
         onSkinFolder(p);
@@ -213,18 +227,18 @@ export default function FileLoader({
     );
   const pickAudio = () =>
     pick(
-      () => api.dialogOpenFile("选择音乐文件 (可选)", AUDIO_FILTERS),
+      () => api.dialogOpenFile(t("选择音乐文件 (可选)"), AUDIO_FILTERS),
       (p) => setAudioPath(p),
-      (p) => validateFileType(p, AUDIO_EXTS, "音乐"),
+      (p) => validateFileType(p, AUDIO_EXTS, "audio"),
     );
 
   // scores.db loads immediately on pick (independent of 加载分析).
   const pickScores = async () => {
     try {
-      setDialogError("");
-      const res = await api.dialogOpenFile("选择 osu! scores.db", SCORES_FILTERS);
+      setDialogError(null);
+      const res = await api.dialogOpenFile(t("选择 osu! scores.db"), SCORES_FILTERS);
       if (res.code === "DIALOG_CANCELLED" || !res.path) return;
-      const typeErr = validateFileType(res.path, SCORES_EXTS, "scores.db");
+      const typeErr = validateFileType(res.path, SCORES_EXTS, "scores");
       if (typeErr) {
         setDialogError(typeErr);
         return;
@@ -259,7 +273,7 @@ export default function FileLoader({
   // or the user prefers an explicit pick.
   const pickDataR = () =>
     pick(
-      () => api.dialogOpenFolder("选择 osu! Data\r 目录 (只读)"),
+      () => api.dialogOpenFolder(t("选择 osu! Data\\r 目录 (只读)")),
       async (p) => {
         if (!p) return;
         try {
@@ -278,7 +292,7 @@ export default function FileLoader({
   // Songs folder: user-selected, read-only; resolves beatmaps + audio.
   const pickSongs = () =>
     pick(
-      () => api.dialogOpenFolder("选择 osu! Songs 目录 (只读)"),
+      () => api.dialogOpenFolder(t("选择 osu! Songs 目录 (只读)")),
       async (p) => {
         if (!p) return;
         try {
@@ -307,7 +321,7 @@ export default function FileLoader({
   const restoreLastPaths = async () => {
     if (!lastPaths || restoring) return;
     setRestoring(true);
-    setDialogError("");
+    setDialogError(null);
     try {
       const result = await api.scoresLoad(lastPaths.scores);
       setScoresPath(lastPaths.scores);
@@ -388,7 +402,7 @@ export default function FileLoader({
       // 上次位置: 对话框直接开在上次绑定 (或当前输入) 的目录。
       () =>
         api.dialogOpenFolder(
-          "选择 osu!lazer 数据目录",
+          t("选择 osu!lazer 数据目录"),
           lazerDir || lastLazerDir || undefined,
         ),
       (p) => {
@@ -440,17 +454,17 @@ export default function FileLoader({
 
   return (
     <div className="panel loader-panel">
-      <h2>文件</h2>
+      <h2>{t("文件")}</h2>
       <div className="pick-row">
-        <button className="btn pick-btn" onClick={pickReplay}>回放 .osr</button>
+        <button className="btn pick-btn" onClick={pickReplay}>{t("回放 .osr")}</button>
         <span className="path" title={replayPath || resolvedPaths?.replayPath}>
-          {replayPath || resolvedPaths?.replayPath || "未选择"}
+          {replayPath || resolvedPaths?.replayPath || t("未选择")}
         </span>
       </div>
       <div className="pick-row">
-        <button className="btn pick-btn" onClick={pickBeatmap}>谱面 .osu</button>
+        <button className="btn pick-btn" onClick={pickBeatmap}>{t("谱面 .osu")}</button>
         <span className="path" title={beatmapPath || resolvedPaths?.beatmapPath}>
-          {beatmapPath || resolvedPaths?.beatmapPath || "未选择"}
+          {beatmapPath || resolvedPaths?.beatmapPath || t("未选择")}
         </span>
       </div>
       <div className="pick-row">
@@ -459,19 +473,19 @@ export default function FileLoader({
           onClick={pickAudio}
           title={audioPath || resolvedPaths?.audioPath}
         >
-          {audioPath || resolvedPaths?.audioPath ? "音乐已选" : "音乐(可选)"}
+          {audioPath || resolvedPaths?.audioPath ? t("音乐已选") : t("音乐(可选)")}
         </button>
         <span className="path" title={audioPath || resolvedPaths?.audioPath}>
-          {audioPath || resolvedPaths?.audioPath || "未选择"}
+          {audioPath || resolvedPaths?.audioPath || t("未选择")}
         </span>
       </div>
       <div className="pick-row half2">
         <div className="half">
           <button className="btn pick-btn" onClick={pickSkin} title={skinFolder}>
-            {skinFolder ? "皮肤已选" : "皮肤(可选)"}
+            {skinFolder ? t("皮肤已选") : t("皮肤(可选)")}
           </button>
           <span className="path" title={skinFolder}>
-            {skinFolder || "未选择"}
+            {skinFolder || t("未选择")}
           </span>
         </div>
         <div className="half">
@@ -480,17 +494,17 @@ export default function FileLoader({
               className="btn"
               disabled={!lastSkin || restoringSkin}
               onClick={restoreLastSkin}
-              title={lastSkin ? "恢复上次使用的皮肤: " + lastSkin : "暂无上次使用的皮肤"}
+              title={lastSkin ? t("恢复上次使用的皮肤: {path}", { path: lastSkin }) : t("暂无上次使用的皮肤")}
             >
-              上次皮肤
+              {t("上次皮肤")}
             </button>
             <button
               className="btn"
               disabled={!skinFolder}
               onClick={restoreDefaultSkin}
-              title="卸载自定义皮肤, 切回内置默认渲染"
+              title={t("卸载自定义皮肤, 切回内置默认渲染")}
             >
-              默认皮肤
+              {t("默认皮肤")}
             </button>
           </div>
         </div>
@@ -504,13 +518,13 @@ export default function FileLoader({
                 className="btn pick-btn"
                 disabled={lazerBusy !== null}
                 onClick={pickLazerDir}
-                title="选择 osu!lazer 数据目录 (确认后立即扫描绑定)"
+                title={t("选择 osu!lazer 数据目录 (确认后立即扫描绑定)")}
               >
                 {lazerBusy === "bind"
-                  ? "绑定中…"
+                  ? t("绑定中…")
                   : lazerInfo
-                    ? "lazer 目录已绑"
-                    : "lazer 目录"}
+                    ? t("lazer 目录已绑")
+                    : t("lazer 目录")}
               </button>
               <span
                 className="path"
@@ -520,15 +534,15 @@ export default function FileLoader({
                     : lazerDir
                 }
               >
-                {lazerInfo?.dir || lazerDir || "未选择"}
+                {lazerInfo?.dir || lazerDir || t("未选择")}
               </span>
             </div>
             <div className="half">
-            <button className="btn pick-btn" onClick={pickSongs} title={songsPath}>
-                {songsPath ? "Songs 已选" : "Songs 目录"}
+              <button className="btn pick-btn" onClick={pickSongs} title={songsPath}>
+                {songsPath ? t("Songs 已选") : t("Songs 目录")}
               </button>
               <span className="path" title={songsPath}>
-                {songsPath || "未选择"}
+                {songsPath || t("未选择")}
               </span>
             </div>
           </div>
@@ -540,13 +554,13 @@ export default function FileLoader({
                 onClick={onOpenBrowser}
                 title={
                   !lazerInfo
-                    ? "需要先选择 lazer 数据目录"
+                    ? t("需要先选择 lazer 数据目录")
                     : !songsPath
-                      ? "需要先选择 Songs 目录 (谱面关联)"
-                      : "浏览 lazer 成绩并一键载入分析"
+                      ? t("需要先选择 Songs 目录 (谱面关联)")
+                      : t("浏览 lazer 成绩并一键载入分析")
                 }
               >
-                成绩库
+                {t("成绩库")}
               </button>
             </div>
             <div className="half">
@@ -556,13 +570,16 @@ export default function FileLoader({
                 onClick={() => setRestoreOpen(true)}
                 title={
                   lastLazerDir || lastSongs
-                    ? "恢复上次的位置并绑定: " +
-                      [lastLazerDir && "lazer=" + lastLazerDir,
-                       lastSongs && "Songs=" + lastSongs].filter(Boolean).join(" · ")
-                    : "暂无上次的位置记录"
+                    ? t("恢复上次的位置并绑定: {paths}", {
+                        paths: [
+                          lastLazerDir && "lazer=" + lastLazerDir,
+                          lastSongs && "Songs=" + lastSongs,
+                        ].filter(Boolean).join(" · "),
+                      })
+                    : t("暂无上次的位置记录")
                 }
               >
-                上次位置
+                {t("上次位置")}
               </button>
             </div>
           </div>
@@ -582,10 +599,10 @@ export default function FileLoader({
                 disabled={scoresLoading}
                 title={scoresPath}
               >
-                {scoresLoading ? "读取中…" : scoresPath ? "scores.db 已选" : "scores.db"}
+                {scoresLoading ? t("读取中…") : scoresPath ? t("scores.db 已选") : "scores.db"}
               </button>
               <span className="path" title={scoresPath}>
-                {scoresPath || "未选择"}
+                {scoresPath || t("未选择")}
               </span>
             </div>
             <div className="half">
@@ -593,16 +610,16 @@ export default function FileLoader({
                 className="btn pick-btn"
                 onClick={pickDataR}
                 disabled={!scoresPath}
-                title={dataRPath || "选择 Data\\r 回放目录 (只读)"}
+                title={dataRPath || t("选择 Data\\r 回放目录 (只读)")}
               >
                 {dataRPath
                   ? dataRAuto
-                    ? "Data\\r 已自动找到"
-                    : "Data\\r 已选"
-                  : "Data\\r 目录"}
+                    ? t("Data\\r 已自动找到")
+                    : t("Data\\r 已选")
+                  : t("Data\\r 目录")}
               </button>
               <span className="path" title={dataRPath}>
-                {dataRPath || dataRHint || "未选择"}
+                {dataRPath || dataRHint || t("未选择")}
               </span>
             </div>
           </div>
@@ -615,12 +632,12 @@ export default function FileLoader({
               >
                 {songsPath
                   ? songsAuto
-                    ? "Songs 已自动找到"
-                    : "Songs 已选"
-                  : "Songs 目录"}
+                    ? t("Songs 已自动找到")
+                    : t("Songs 已选")
+                  : t("Songs 目录")}
               </button>
               <span className="path" title={songsPath}>
-                {songsPath || songsHint || "未选择"}
+                {songsPath || songsHint || t("未选择")}
               </span>
             </div>
             <div className="half">
@@ -630,19 +647,19 @@ export default function FileLoader({
                 onClick={onOpenBrowser}
                 title={
                   scoresPath && dataRPath && songsPath
-                    ? "浏览 scores.db 中的成绩并一键载入回放"
-                    : "需要先选择 scores.db、Data\\r 与 Songs 目录"
+                    ? t("浏览 scores.db 中的成绩并一键载入回放")
+                    : t("需要先选择 scores.db、Data\\r 与 Songs 目录")
                 }
               >
-                回放列表
+                {t("回放列表")}
               </button>
               <button
                 className="btn primary"
                 disabled={!lastPaths}
                 onClick={() => setRestoreOpen(true)}
-                title={lastPaths ? "恢复上次的 scores.db / Data\\r / Songs 位置" : "暂无上次的位置记录"}
+                title={lastPaths ? t("恢复上次的 scores.db / Data\\r / Songs 位置") : t("暂无上次的位置记录")}
               >
-                上次位置
+                {t("上次位置")}
               </button>
             </div>
           </div>
@@ -655,28 +672,32 @@ export default function FileLoader({
           disabled={!canLoad}
           onClick={() => onLoad(effReplay, effBeatmap, skinFolder, effAudio)}
         >
-          {loading ? "分析中…" : "加载分析"}
+          {loading ? t("分析中…") : t("加载分析")}
         </button>
         <button
           className="btn anomaly-entry"
           disabled={!anomalyEnabled}
           onClick={onOpenAnomalies}
-          title="检索单列内输入过密的时刻"
+          title={t("检索单列内输入过密的时刻")}
         >
-          异常输入检索
+          {t("异常输入检索")}
         </button>
       </div>
-      {dialogError ? <div className="error-banner">{dialogError}</div> : null}
+      {dialogError ? (
+        <div className="error-banner">
+          {typeof dialogError === "string" ? dialogError : formatTypeError(dialogError)}
+        </div>
+      ) : null}
       {mode === "lazer" && restoreOpen && (lastLazerDir || lastSongs) ? (
         <div className="score-modal-backdrop" onClick={() => setRestoreOpen(false)}>
           <div className="score-modal restore-modal" onClick={(e) => e.stopPropagation()}>
             <div className="score-modal-head">
-              <h2>恢复上次位置</h2>
+              <h2>{t("恢复上次位置")}</h2>
             </div>
             <div className="restore-paths">
               {lastLazerDir ? (
                 <div className="restore-path-row">
-                  <span className="restore-label">lazer 数据目录</span>
+                  <span className="restore-label">{t("lazer 数据目录")}</span>
                   <span className="path" title={lastLazerDir}>{lastLazerDir}</span>
                 </div>
               ) : null}
@@ -689,13 +710,13 @@ export default function FileLoader({
             </div>
             {lazerError ? <div className="error-banner">{lazerError}</div> : null}
             <div className="score-modal-foot">
-              <button className="btn" onClick={() => setRestoreOpen(false)}>取消</button>
+              <button className="btn" onClick={() => setRestoreOpen(false)}>{t("取消")}</button>
               <button
                 className="btn primary"
                 disabled={lazerBusy !== null}
                 onClick={() => void restoreLastLazer()}
               >
-                {lazerBusy !== null ? "绑定中…" : "确认绑定"}
+                {lazerBusy !== null ? t("绑定中…") : t("确认绑定")}
               </button>
             </div>
           </div>
@@ -705,7 +726,7 @@ export default function FileLoader({
         <div className="score-modal-backdrop" onClick={() => setRestoreOpen(false)}>
           <div className="score-modal restore-modal" onClick={(e) => e.stopPropagation()}>
             <div className="score-modal-head">
-              <h2>恢复上次位置</h2>
+              <h2>{t("恢复上次位置")}</h2>
             </div>
             <div className="restore-paths">
               <div className="restore-path-row">
@@ -721,15 +742,19 @@ export default function FileLoader({
                 <span className="path" title={lastPaths.songs}>{lastPaths.songs}</span>
               </div>
             </div>
-            {dialogError ? <div className="error-banner">{dialogError}</div> : null}
+            {dialogError ? (
+              <div className="error-banner">
+                {typeof dialogError === "string" ? dialogError : formatTypeError(dialogError)}
+              </div>
+            ) : null}
             <div className="score-modal-foot">
-              <button className="btn" onClick={() => setRestoreOpen(false)}>取消</button>
+              <button className="btn" onClick={() => setRestoreOpen(false)}>{t("取消")}</button>
               <button
                 className="btn primary"
                 disabled={restoring}
                 onClick={restoreLastPaths}
               >
-                {restoring ? "载入中…" : "确认载入"}
+                {restoring ? t("载入中…") : t("确认载入")}
               </button>
             </div>
           </div>

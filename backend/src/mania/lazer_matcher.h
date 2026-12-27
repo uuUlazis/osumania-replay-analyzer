@@ -6,6 +6,7 @@
 #include "mania/hit_matcher.h"      // MatchResult/HitEvent/HoldJudgement/UnmatchedInput 结构复用
 #include "mania/judgement.h"
 #include "mania/accuracy.h"         // JudgementCounts (契约 LazerMatchResult::counts 的类型; 契约
+#include "lazer/lazer_format.h"
                                     // 原文漏了这条 include, 不加无法编译 — 已在交付说明中注明)
 #include "replay/replay_frames.h"
 
@@ -34,6 +35,9 @@ struct LazerMatchOptions {
     // 入口做 (classic && !scoreV2)。 [docs/lazer-sv2-window-findings.md]
     bool scoreV2 = false;
     int keyCount = 0;
+    // lazer mania score multiplier (ManiaScoreMultiplierCalculator, live-score
+    // semantics: CL=1, key mods=0.9).  Applied to TotalScoreWithoutMods.
+    double scoreMultiplier = 1.0;
 };
 
 struct LazerMatchResult {
@@ -43,6 +47,12 @@ struct LazerMatchResult {
     JudgementCounts counts; // 重建六档 = 头+尾 (等价 lazer statistics 口径; body 不计)
     double acc305 = 0;      // lazerAccuracy305Percent(counts)
 };
+
+// ---- lazer mania score multiplier (ManiaScoreMultiplierCalculator, current-line
+// live-score semantics: Context.Score == null).  Acronym/settings based ----
+double lazerManiaScoreMultiplier(const std::vector<LazerMod>& mods);
+// Stable legacy mod bits -> lazer equivalents for a stable -> lazer recalculation.
+double lazerManiaScoreMultiplierFromStableMods(uint32_t stableMods);
 
 // frames 为谱面时基 (lazer .osr 直出); 判定窗口 = base(OD) × rate / HR·EZ 倍率,
 // 取整 floor(x)+0.5 ms, 闭区间 |offset| <= window。确定性: 同输入恒同输出; 不抛异常。

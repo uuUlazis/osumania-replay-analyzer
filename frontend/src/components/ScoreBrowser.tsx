@@ -14,6 +14,7 @@ import type {
 } from "../models/types";
 import { lazerModText, modsText } from "../utils/modsText";
 import { KEY_MOD_NAMES, MOD_NAMES } from "../models/types";
+import { useT, type MessageKey } from "../i18n";
 
 interface Props {
   open: boolean;
@@ -36,7 +37,7 @@ type SortKey =
 
 // 表头定义, 列序同 GRID_TEMPLATE 注释; key=null 表示不可排序。
 // 居中列 (cls): 键数/ACC/分数 = num, Mods/有回放/谱面md5 = ctr; 其余左对齐。
-const HEADERS: { key: SortKey | null; label: string; cls: string }[] = [
+const HEADERS: { key: SortKey | null; label: MessageKey; cls: string }[] = [
   { key: "date", label: "日期", cls: "" },
   { key: "keys", label: "键数", cls: "num" },
   { key: "title", label: "歌曲名", cls: "" },
@@ -271,8 +272,14 @@ function parseLengthSec(v: string): number {
 }
 
 export default function ScoreBrowser({ open, onClose, onPlay, loading, mode }: Props) {
+  const t = useT();
   const [rows, setRows] = useState<AnyRow[]>([]);
-  const [info, setInfo] = useState("");
+  // 结构化保存计数, 渲染时按当前语言格式化 (切换语言不用重新请求)。
+  const [info, setInfo] = useState<
+    | { kind: "lazer"; total: number; returned: number }
+    | { kind: "stable"; total: number; replays: number; beatmaps: number }
+    | null
+  >(null);
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
   const [query, setQuery] = useState("");
@@ -292,21 +299,22 @@ export default function ScoreBrowser({ open, onClose, onPlay, loading, mode }: P
   const fetchRows = useCallback(async (force = false) => {
     setBusy(true);
     setErr("");
-    setInfo("");
+    setInfo(null);
     setSelected(null);
     try {
       if (mode === "lazer") {
         const res = await api.lazerBrowse(force);
         setRows(res.scores);
-        setInfo(res.total + " 条成绩 · 返回 " + res.returned + " 条");
+        setInfo({ kind: "lazer", total: res.total, returned: res.returned });
       } else {
         const res = await api.scoresBrowse(MODE_MANIA, force);
         setRows(res.scores);
-        setInfo(
-          res.total + " 条成绩 · " +
-            res.replays + " 个回放 · " +
-            res.beatmaps + " 个谱面",
-        );
+        setInfo({
+          kind: "stable",
+          total: res.total,
+          replays: res.replays,
+          beatmaps: res.beatmaps,
+        });
       }
     } catch (e) {
       setErr(e instanceof ApiError ? e.code + ": " + e.message : String(e));
@@ -491,12 +499,23 @@ export default function ScoreBrowser({ open, onClose, onPlay, loading, mode }: P
       {/* 误触防护: 点击周围 (backdrop) 不再关闭, 关闭只走「关闭」按钮 / Esc */}
       <div className="score-modal">
         <div className="score-modal-head">
-          <h2>成绩库{lazerMode ? " · lazer" : ""}</h2>
+          <h2>{lazerMode ? t("成绩库 · lazer") : t("成绩库")}</h2>
           <span className="score-modal-info">
             {busy ? (lazerMode
-              ? "正在扫描 lazer 数据目录…"
-              : "正在检索文件夹（首次可能需要一两分钟）…")
-            : info}
+              ? t("正在扫描 lazer 数据目录…")
+              : t("正在检索文件夹（首次可能需要一两分钟）…"))
+            : info
+              ? info.kind === "lazer"
+                ? t("{total} 条成绩 · 返回 {returned} 条", {
+                    total: info.total,
+                    returned: info.returned,
+                  })
+                : t("{total} 条成绩 · {replays} 个回放 · {beatmaps} 个谱面", {
+                    total: info.total,
+                    replays: info.replays,
+                    beatmaps: info.beatmaps,
+                  })
+              : ""}
           </span>
           <div className="spacer" />
           <button
@@ -504,78 +523,77 @@ export default function ScoreBrowser({ open, onClose, onPlay, loading, mode }: P
             disabled={busy}
             title={
               lazerMode
-                ? "跳过缓存, 重扫 lazer 数据目录"
-                : "跳过缓存, 重扫 Data\\r 与 Songs (读取新 .osr / 新谱面)"
+                ? t("跳过缓存, 重扫 lazer 数据目录")
+                : t("跳过缓存, 重扫 Data\\r 与 Songs (读取新 .osr / 新谱面)")
             }
             onClick={() => void fetchRows(true)}
           >
-            强制刷新
+            {t("强制刷新")}
           </button>
           <button className="btn" onClick={onClose}>
-            关闭
+            {t("关闭")}
           </button>
         </div>
         <div className="score-modal-controls">
           <input
-            placeholder="搜索 谱面/曲师/难度/玩家/mod 或 key=4 star>5 mod=nc …"
-            title="支持 stable 式命令筛选, 空格分割多条件 AND: key/keys/cs=键数, star/stars=stable 星数, sunny=SRR 星数, acc 准度, pp, score, bpm, length(秒或 m:ss), player/artist/creator/title/difficulty 文本, mod/mods=<acronym> (如 mod=nc / mod=v2 / mod=nm 无mod); 操作符 = == != < > <= >="
+            placeholder={t("搜索 谱面/曲师/难度/玩家/mod 或 key=4 star>5 mod=nc …")}
+            title={t("支持 stable 式命令筛选, 空格分割多条件 AND: key/keys/cs=键数, star/stars=stable 星数, sunny=SRR 星数, acc 准度, pp, score, bpm, length(秒或 m:ss), player/artist/creator/title/difficulty 文本, mod/mods=<acronym> (如 mod=nc / mod=v2 / mod=nm 无mod); 操作符 = == != < > <= >=")}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
           />
           <button
             className={"btn" + (helpOpen ? " btn-active" : "")}
             ref={helpBtnRef}
-            title="查看搜索命令一览"
+            title={t("查看搜索命令一览")}
             onClick={() => setHelpOpen((v) => !v)}
           >
-            搜索命令一览
+            {t("搜索命令一览")}
           </button>
           <span className="score-modal-count">
-            {filtered.length + " 条"}
+            {t("{n} 条", { n: filtered.length })}
           </span>
           {helpOpen ? (
             <div className="score-search-help" ref={helpRef}>
               <div className="ssh-title">
-                空格分割多条件 AND, 未知词回退文本匹配
+                {t("空格分割多条件 AND, 未知词回退文本匹配")}
               </div>
               <table>
                 <tbody>
                   <tr>
-                    <th>数值字段</th>
+                    <th>{t("数值字段")}</th>
                     <td>
-                      <div>key / keys / cs = 键数</div>
-                      <div>star / stars = stable 星数</div>
-                      <div>sunny = SRR 星数</div>
-                      <div>acc = 准度</div>
+                      <div>{t("key / keys / cs = 键数")}</div>
+                      <div>{t("star / stars = stable 星数")}</div>
+                      <div>{t("sunny = SRR 星数")}</div>
+                      <div>{t("acc = 准度")}</div>
                       <div>pp</div>
-                      <div>score = 分数</div>
+                      <div>{t("score = 分数")}</div>
                       <div>bpm</div>
-                      <div>length = 时长 (秒或 m:ss)</div>
+                      <div>{t("length = 时长 (秒或 m:ss)")}</div>
                     </td>
                   </tr>
                   <tr>
-                    <th>文本字段</th>
+                    <th>{t("文本字段")}</th>
                     <td>
-                      <div>player = 玩家</div>
-                      <div>artist = 曲师</div>
-                      <div>creator = 谱师</div>
-                      <div>title = 标题</div>
-                      <div>difficulty / diff = 难度名 (包含匹配)</div>
+                      <div>{t("player = 玩家")}</div>
+                      <div>{t("artist = 曲师")}</div>
+                      <div>{t("creator = 谱师")}</div>
+                      <div>{t("title = 标题")}</div>
+                      <div>{t("difficulty / diff = 难度名 (包含匹配)")}</div>
                     </td>
                   </tr>
                   <tr>
-                    <th>Mod 筛选</th>
+                    <th>{t("Mod 筛选")}</th>
                     <td>
-                      <div>mod / mods = &lt;mod 组合&gt;, 精确匹配整组 (DTNC ≠ NC)</div>
+                      <div>{t("mod / mods = <mod 组合>, 精确匹配整组 (DTNC ≠ NC)")}</div>
                       <div>
-                        组合用逗号或加号: mod=dt,nc = DTNC&emsp;&emsp;mod=nm = 无 mod
+                        {t("组合用逗号或加号: mod=dt,nc = DTNC　　mod=nm = 无 mod")}
                       </div>
                       <div>
-                        mod!=nc = 排除纯 NC&emsp;&emsp;缩写不区分大小写
+                        {t("mod!=nc = 排除纯 NC　　缩写不区分大小写")}
                       </div>
                       <div>
-                        nm&emsp;v2 (Score V2)&emsp;mr (镜像)&emsp;kc (KeyCoop)&emsp;
-                        rd (Random)&emsp;fi (FadeIn)
+                        {t("nm　v2 (Score V2)　mr (镜像)　kc (KeyCoop)　rd (Random)　fi (FadeIn)")}
                       </div>
                       <div>
                         dt&emsp;nc&emsp;ht&emsp;hd&emsp;hr&emsp;ez&emsp;fl&emsp;nf&emsp;sd&emsp;pf&emsp;
@@ -584,11 +602,11 @@ export default function ScoreBrowser({ open, onClose, onPlay, loading, mode }: P
                     </td>
                   </tr>
                   <tr>
-                    <th>操作符</th>
+                    <th>{t("操作符")}</th>
                     <td>{"=  ==  !=  <  >  <=  >="}</td>
                   </tr>
                   <tr>
-                    <th>示例</th>
+                    <th>{t("示例")}</th>
                     <td>
                       <div>key=4 star&gt;5</div>
                       <div>length&lt;3:00 player!=abc</div>
@@ -622,13 +640,13 @@ export default function ScoreBrowser({ open, onClose, onPlay, loading, mode }: P
                     key={h.label}
                     className={(h.cls + " " + (k ? "sortable" : "")).trim()}
                     onClick={k ? () => toggleSort(k) : undefined}
-                    title={k ? "点击切换排序" : undefined}
+                    title={k ? t("点击切换排序") : undefined}
                   >
-                    {h.label}
+                    {t(h.label)}
                     {k === sortKey ? (sortDesc ? " ▼" : " ▲") : ""}
                     <span
                       className="col-resizer"
-                      title="拖拽调整列宽, 双击重置"
+                      title={t("拖拽调整列宽, 双击重置")}
                       onClick={(e) => e.stopPropagation()}
                       onDoubleClick={() => resetColWidth(idx)}
                       onMouseDown={(e) => startResize(idx, e)}
@@ -657,15 +675,15 @@ export default function ScoreBrowser({ open, onClose, onPlay, loading, mode }: P
                   <span>{fmtDate(r.playedMs)}</span>
                   <span className="num">{r.keyCount || "-"}</span>
                   <span className="ellip" title={r.title || undefined}>
-                    {r.title || (noBeat ? "" : "(未找到谱面)")}
+                    {r.title || (noBeat ? "" : t("(未找到谱面)"))}
                     {lz && r.countsSource === "ushort" ? (
-                      <span className="row-badge" title="json 尾块缺失, 判定计数为 stable 兼容近似">
-                        近似计数
+                      <span className="row-badge" title={t("json 尾块缺失, 判定计数为 stable 兼容近似")}>
+                        {t("近似计数")}
                       </span>
                     ) : null}
                     {noBeat ? (
-                      <span className="row-badge row-badge-warn" title="Songs 索引未命中谱面, 无法载入分析">
-                        未找到谱面
+                      <span className="row-badge row-badge-warn" title={t("Songs 索引未命中谱面, 无法载入分析")}>
+                        {t("未找到谱面")}
                       </span>
                     ) : null}
                   </span>
@@ -678,27 +696,27 @@ export default function ScoreBrowser({ open, onClose, onPlay, loading, mode }: P
                   </span>
                   <span
                     className="num"
-                    title={lz ? "lazer 305 公式口径 ACC" : undefined}
+                    title={lz ? t("lazer 305 公式口径 ACC") : undefined}
                   >
                     {accText(r)}
                   </span>
                   <span className="num">{r.totalScore.toLocaleString()}</span>
-                  <span className="num" title={r.sr != null && r.sr >= 0 ? "stable 星数 (官方 SR, 按行 mods 档位)" : undefined}>
+                  <span className="num" title={r.sr != null && r.sr >= 0 ? t("stable 星数 (官方 SR, 按行 mods 档位)") : undefined}>
                     {srText(r)}
                   </span>
-                  <span className="num" title={r.sunnySr != null && r.sunnySr >= 0 ? "sunnyxxy rework (SRR) 全局星数" : undefined}>
-                    {r.sunnySr != null && r.sunnySr >= 0 ? r.sunnySr.toFixed(2) : "无法计算"}
+                  <span className="num" title={r.sunnySr != null && r.sunnySr >= 0 ? t("sunnyxxy rework (SRR) 全局星数") : undefined}>
+                    {r.sunnySr != null && r.sunnySr >= 0 ? r.sunnySr.toFixed(2) : t("无法计算")}
                   </span>
-                  <span className="num" title={r.pp != null && r.pp >= 0 ? "官方公式 pp (lazer 移植 SR × 行判定)" : undefined}>
+                  <span className="num" title={r.pp != null && r.pp >= 0 ? t("官方公式 pp (lazer 移植 SR × 行判定)") : undefined}>
                     {ppText(r)}
                   </span>
                   <span className="ellip" title={r.playerName}>
                     {r.playerName || "-"}
                   </span>
-                  <span className="num" title={r.bpm != null && r.bpm >= 0 ? "BPM (驻留最长段)" : undefined}>
+                  <span className="num" title={r.bpm != null && r.bpm >= 0 ? t("BPM (驻留最长段)") : undefined}>
                     {r.bpm != null && r.bpm >= 0 ? Math.round(r.bpm) : "—"}
                   </span>
-                  <span className="num" title={r.lengthMs != null && r.lengthMs >= 0 ? "物件跨度长度" : undefined}>
+                  <span className="num" title={r.lengthMs != null && r.lengthMs >= 0 ? t("物件跨度长度") : undefined}>
                     {lenText(r.lengthMs)}
                   </span>
                   <span className="ctr">
@@ -718,12 +736,13 @@ export default function ScoreBrowser({ open, onClose, onPlay, loading, mode }: P
         <div className="score-modal-foot">
           <span>
             {selectedRow
-              ? "已选: " +
-                  (selectedRow.title || "(未知谱面)") + " · " +
-                  selectedRow.playerName
-              : "单击一行选择成绩"}
+              ? t("已选: {title} · {player}", {
+                  title: selectedRow.title || t("(未知谱面)"),
+                  player: selectedRow.playerName,
+                })
+              : t("单击一行选择成绩")}
             {filtered.length > MAX_RENDER
-              ? " (仅显示前 " + MAX_RENDER + " 条)"
+              ? " " + t("(仅显示前 {n} 条)", { n: MAX_RENDER })
               : ""}
           </span>
           <div className="spacer" />
@@ -732,7 +751,7 @@ export default function ScoreBrowser({ open, onClose, onPlay, loading, mode }: P
             disabled={!selectedRow || !canAnalyze(selectedRow) || busy || loading}
             onClick={() => selected && onPlay(selected)}
           >
-            {loading ? "分析中…" : "确认载入分析"}
+            {loading ? t("分析中…") : t("确认载入分析")}
           </button>
         </div>
       </div>

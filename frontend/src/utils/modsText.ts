@@ -72,3 +72,79 @@ export function modsDisplay(
     return lazerMods.length ? lazerMods.map(lazerModText).join(" ") : "-";
   return modsText(mods ?? 0);
 }
+
+// ---- 总览 mods 渲染: V2 / CL 标记三态 ----
+// 激活=主题蓝 #57c8ff; 原始带但当前关闭=主题灰 #9aa0b8;
+// 原始不带、当前派生追加=蓝色 50% 透明。 跨模式重算后保持原 mod 列表, 不追/不变灰。
+export interface OverviewModToken {
+  text: string;
+  className?: string;
+}
+
+export interface OverviewModsOptions {
+  activeLazer: boolean;
+  recalculated: boolean;
+  rulesProfile?: "v1" | "v2" | string | null;
+  sourceRulesProfile?: "v1" | "v2" | null;
+  lazerClassic?: boolean;
+}
+
+export function overviewModsTokens(
+  mods: number | undefined,
+  lazerMods: LazerMod[] | undefined,
+  opts: OverviewModsOptions,
+): OverviewModToken[] {
+  const base: { text: string; acronym: string }[] = [];
+  if (lazerMods) {
+    for (const m of lazerMods) {
+      const acronym = m.acronym || "?";
+      base.push({
+        text: acronym === "SV2" ? "V2" : lazerModText(m),
+        acronym,
+      });
+    }
+  } else {
+    const text = modsText(mods ?? 0);
+    if (text !== "-")
+      for (const token of text.split(" ")) base.push({ text: token, acronym: token });
+  }
+  const out: OverviewModToken[] = [];
+  const push = (text: string, className?: string) =>
+    out.push(className ? { text, className } : { text });
+  const isV2Token = (acronym: string) => acronym === "V2" || acronym === "SV2";
+
+  // ---- stable 原生来源: 按原始/当前 V1/V2 口径补全 V2 三态 ----
+  if (!opts.activeLazer && !opts.recalculated && !lazerMods) {
+    const origV2 = opts.sourceRulesProfile === "v2";
+    const curV2 = opts.rulesProfile === "v2";
+    for (const b of base)
+      if (!isV2Token(b.acronym)) push(b.text);
+    if (origV2) push("V2", curV2 ? "mods-v2" : "mods-v2-dim");
+    else if (curV2) push("V2", "mods-v2-derived");
+    return out;
+  }
+
+  // ---- lazer 生效: SV2 -> V2 蓝色; CL 按 原始有无/当前 classic 三态 ----
+  if (opts.activeLazer) {
+    const origCl = base.some((b) => b.acronym === "CL");
+    const curCl = opts.lazerClassic === true;
+    for (const b of base) {
+      if (b.acronym === "CL") {
+        push(b.text, curCl ? "mods-cl" : "mods-cl-dim");
+      } else if (isV2Token(b.acronym)) {
+        push(b.text, "mods-v2");
+      } else {
+        push(b.text);
+      }
+    }
+    if (!origCl && curCl) push("CL", "mods-cl-derived");
+    return out;
+  }
+
+  // ---- 跨模式重算后 / active stable 且来源为 lazer: 保留原列表, 仅 SV2 显示为蓝 V2 ----
+  for (const b of base) {
+    if (isV2Token(b.acronym)) push(b.text, "mods-v2");
+    else push(b.text);
+  }
+  return out;
+}

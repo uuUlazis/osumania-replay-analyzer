@@ -9,13 +9,30 @@ if(NOT WIN32)
 endif()
 
 add_compile_options(/W4 /utf-8 /EHsc /permissive- /Zc:__cplusplus)
+
+# Application version is the single source of truth for the C++ macro, the
+# Windows version resource and in-app update checks. Override with
+# -DMRA_VERSION=x.y.z only for test builds (normally edit the default here).
+set(MRA_VERSION "0.2.1" CACHE STRING "Application version (major.minor.patch)")
+if(NOT MRA_VERSION MATCHES "^[0-9]+\\.[0-9]+\\.[0-9]+$")
+    message(FATAL_ERROR "MRA_VERSION must be major.minor.patch, got '${MRA_VERSION}'")
+endif()
+string(REPLACE "." ";" MRA_VERSION_PARTS "${MRA_VERSION}")
+list(GET MRA_VERSION_PARTS 0 MRA_VERSION_MAJOR)
+list(GET MRA_VERSION_PARTS 1 MRA_VERSION_MINOR)
+list(GET MRA_VERSION_PARTS 2 MRA_VERSION_PATCH)
+set(MRA_FILEVERSION "${MRA_VERSION_MAJOR},${MRA_VERSION_MINOR},${MRA_VERSION_PATCH},0")
+set(MRA_PRODUCTVERSION "${MRA_FILEVERSION}")
+set(MRA_VERSION_TEXT "${MRA_VERSION}.0")
+
 add_compile_definitions(
     UNICODE _UNICODE
     WIN32_LEAN_AND_MEAN NOMINMAX
-    MANIA_REPLAY_ANALYZER_VERSION="0.2.1")
+    MANIA_REPLAY_ANALYZER_VERSION="${MRA_VERSION}")
 
 set(MRA_BACKEND ${CMAKE_CURRENT_SOURCE_DIR}/backend)
 set(MRA_GENERATED ${CMAKE_BINARY_DIR}/generated)
+configure_file(${MRA_BACKEND}/src/app/app.rc.in ${MRA_GENERATED}/app.rc @ONLY)
 
 include(${CMAKE_CURRENT_SOURCE_DIR}/backend/cmake/embed_frontend.cmake)
 
@@ -23,6 +40,15 @@ include(${CMAKE_CURRENT_SOURCE_DIR}/backend/cmake/embed_frontend.cmake)
 add_library(mra_lzma STATIC
     ${MRA_BACKEND}/third_party/lzma/LzmaDec.c)
 target_include_directories(mra_lzma PUBLIC ${MRA_BACKEND}/third_party/lzma)
+
+# ---- miniz (vendored, ZIP extraction for in-app updates) ----
+add_library(mra_miniz STATIC
+    ${MRA_BACKEND}/third_party/miniz/miniz.c
+    ${MRA_BACKEND}/third_party/miniz/miniz_tdef.c
+    ${MRA_BACKEND}/third_party/miniz/miniz_tinfl.c
+    ${MRA_BACKEND}/third_party/miniz/miniz_zip.c)
+target_include_directories(mra_miniz PUBLIC ${MRA_BACKEND}/third_party/miniz)
+target_compile_options(mra_miniz PRIVATE /w)
 
 # ---- Frontend embedding ----
 # 0.1.3 packaging (2026-10-29): frontend/dist ships as a folder next to the exe
@@ -48,6 +74,7 @@ set(MRA_CORE_SOURCES
     ${MRA_BACKEND}/src/lazer/lazer_scan.cpp
     ${MRA_BACKEND}/src/mania/analysis.cpp
     ${MRA_BACKEND}/src/mania/accuracy.cpp
+    ${MRA_BACKEND}/src/mania/cross_mode.cpp
     ${MRA_BACKEND}/src/mania/hit_matcher.cpp
     ${MRA_BACKEND}/src/mania/input_anomaly.cpp
     ${MRA_BACKEND}/src/mania/lazer_matcher.cpp
@@ -63,6 +90,8 @@ set(MRA_CORE_SOURCES
     ${MRA_BACKEND}/src/scores/scores_db.cpp
     ${MRA_BACKEND}/src/session/session_store.cpp
     ${MRA_BACKEND}/src/skin/skin_loader.cpp
+    ${MRA_BACKEND}/src/update/update.cpp
+    ${MRA_BACKEND}/src/update/update_install.cpp
     ${MRA_BACKEND}/src/app/dialogs.cpp
     ${MRA_BACKEND}/src/app/embedded_assets.cpp
     ${MRA_BACKEND}/src/webview/webview2_shell.cpp)
@@ -70,7 +99,7 @@ set(MRA_CORE_SOURCES
 add_library(mra_core STATIC ${MRA_CORE_SOURCES})
 target_include_directories(mra_core
     PUBLIC ${MRA_BACKEND}/src ${MRA_BACKEND}/third_party ${MRA_GENERATED})
-target_link_libraries(mra_core PUBLIC mra_lzma dxgi)
+target_link_libraries(mra_core PUBLIC mra_lzma mra_miniz dxgi winhttp bcrypt version shell32)
 
 # ---- WebView2 (optional static linkage) ----
 set(MRA_WEBVIEW2_DIR ${MRA_BACKEND}/third_party/webview2)
@@ -88,7 +117,7 @@ endif()
 # ---- Executable ----
 add_executable(ManiaReplayAnalyzer WIN32
     ${MRA_BACKEND}/src/app/main.cpp
-    ${MRA_BACKEND}/src/app/app.rc
+    ${MRA_GENERATED}/app.rc
     ${MRA_GENERATED}/mra_resources.rc)
 target_link_libraries(ManiaReplayAnalyzer PRIVATE mra_core
     ws2_32 shell32 ole32 oleaut32 shlwapi)
@@ -125,9 +154,11 @@ add_custom_target(run_tests
     COMMAND ${CMAKE_BINARY_DIR}/bin/mra_tests_lazer_format
     COMMAND ${CMAKE_BINARY_DIR}/bin/mra_tests_lazer_scan
     COMMAND ${CMAKE_BINARY_DIR}/bin/mra_tests_input_anomalies
+    COMMAND ${CMAKE_BINARY_DIR}/bin/mra_tests_cross_mode
+    COMMAND ${CMAKE_BINARY_DIR}/bin/mra_tests_update
     DEPENDS mra_tests mra_tests_star_rating mra_tests_replay_lanes
             mra_tests_lazer_format mra_tests_lazer_scan
-            mra_tests_input_anomalies
+            mra_tests_input_anomalies mra_tests_cross_mode mra_tests_update
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
     COMMENT "Running mra_tests + star_rating + replay_lanes + lazer + input_anomalies")
 
@@ -173,4 +204,18 @@ add_executable(mra_tests_input_anomalies
     ${MRA_BACKEND}/tests/input_anomaly_tests.cpp)
 target_link_libraries(mra_tests_input_anomalies PRIVATE mra_core)
 set_target_properties(mra_tests_input_anomalies PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
+
+# ---- 跨模式重算 (stable <-> lazer) 护栏与接线测试 (单独 target) ----
+add_executable(mra_tests_cross_mode
+    ${MRA_BACKEND}/tests/cross_mode_tests.cpp)
+target_link_libraries(mra_tests_cross_mode PRIVATE mra_core)
+set_target_properties(mra_tests_cross_mode PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
+
+# ---- 应用内更新 (版本比较 / ZIP 安全解压 / 文件替换回滚 / 哈希) 测试 ----
+add_executable(mra_tests_update
+    ${MRA_BACKEND}/tests/update_tests.cpp)
+target_link_libraries(mra_tests_update PRIVATE mra_core)
+set_target_properties(mra_tests_update PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)

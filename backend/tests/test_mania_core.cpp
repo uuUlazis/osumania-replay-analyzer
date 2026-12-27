@@ -1401,19 +1401,23 @@ static void testV1ScoreTruncation() {
     }
 }
 
-// ScoreV2 总分：combo 池 0/0 = NaN ⇒ Math.Round(NaN) = NaN ⇒ conv.i4 = 0x80000000
-// （spec 03 §3.3 / Q1）。根因是 Obf011812 对 mania 的所有 flag 都返回 0。
+// ScoreV2 总分：mania 判定权重进入 combo 池 (spec 03 §3.3 / Q1 的可用口径修正)。
+// ticking/break/miss 不参与 combo 计分；Perfect/300=300, 200=200, 100=100, 50=50。
 static void testV2ScoreNanPool() {
     CHECK_EQ(se::dotnetConvI4(std::nan("")), INT32_MIN);
     CHECK_EQ(se::dotnetConvI4(1e300), INT32_MIN);
     CHECK_EQ(se::dotnetConvI4(16.9), 16);   // 向零截断
     CHECK_EQ(se::dotnetConvI4(-16.9), -16);
-    // 根因：mania 的每个 JudgmentFlags 都落 default ⇒ 0。
-    for (int32_t flags : {kFMax, kF300, kF200, kF100, kF50, kFTick, kFMiss,
-                          kFBreak, 0}) {
-        se::JudgmentRecord j;
-        j.flags = flags;
-        CHECK_EQ(j.scoreValue(), 0);
+    {
+        const struct { int32_t flags; int expected; } cases[] = {
+            {kFMax, 300}, {kF300, 300}, {kF200, 200}, {kF100, 100},
+            {kF50, 50}, {kFTick, 0}, {kFMiss, 0}, {kFBreak, 0}, {0, 0},
+        };
+        for (const auto& c : cases) {
+            se::JudgmentRecord j;
+            j.flags = c.flags;
+            CHECK_EQ(j.scoreValue(), c.expected);
+        }
     }
     se::JudgmentRecord generic;
     generic.flags = 1024;   // 非 mania 的 300 flag：Obf011812 给出 300
@@ -1432,13 +1436,21 @@ static void testV2ScoreNanPool() {
     sub.onJudgment(kFMax, target);
     sub.onJudgment(kFMax, target);
     CHECK_EQ(proc->judgmentCount(), 2u);
-    CHECK_EQ(proc->pool(), 0.0);  // scoreValue() == 0 ⇒ 池恒 0
+    CHECK_EQ(proc->pool(), 300.0);  // 两次 Perfect: 300*0.5 + 300*0.5
     rec.resetScore(true);
     CHECK_EQ(proc->snapshotCount(), 2);
-    CHECK_EQ(proc->snapshotPool(), 0.0);
-    CHECK(std::isnan(proc->comboPart()));  // 200000.0 * 0 / 0
-    CHECK_EQ(proc->totalScore(), INT32_MIN);
-    CHECK_EQ(rec.score(), INT32_MIN);
+    CHECK_EQ(proc->snapshotPool(), 300.0);
+    // reset 清空当前池 (快照保留): 尚未正式判定时当前池为 0。
+    CHECK_EQ(proc->comboPart(), 0.0);
+    CHECK_EQ(proc->totalScore(), 0);
+    CHECK_EQ(rec.score(), 0);
+    // 正式判定一次 Perfect: 当前池 300*0.5=150；combo 池 200000*150/300=100000；
+    // accPart = 800000*1^(2+2)*counts.total(1)/snapshotCount(2)=400000 ⇒ 500000。
+    sub.onJudgment(kFMax, target);
+    CHECK_EQ(proc->pool(), 150.0);
+    CHECK_EQ(proc->comboPart(), 100000.0);
+    CHECK_EQ(proc->totalScore(), 500000);
+    CHECK_EQ(rec.score(), 500000);
     // 唯一的除零守卫是 Obf009372（快照条数），不是 Obf009373。
     se::ManiaScoreRecord guard(0, 4, true);
     guard.resetScore(true);
@@ -1713,9 +1725,10 @@ static void testFixtureEndToEnd() {
     CHECK_FEQ(v2.sourceScore.accuracy,
               static_cast<float>(300 * 1 + 305 * 4) / static_cast<float>(5 * 305));
     CHECK_EQ(v2.sourceScore.grade, kS);
-    // V2 分数走 NaN 池 ⇒ conv.i4 = -2147483648。
-    CHECK_EQ(v2.sourceScore.scoreV2, INT32_MIN);
-    CHECK(v2.sourceScore.scoreV2NanPool);
+    // V2 分数: mania 判定权重进入 ScoreV2 组合池
+    // (combo 池 200000 + acc 池 800000*acc^(2+2acc))；独立手算 989577。
+    CHECK_EQ(v2.sourceScore.scoreV2, 989577);
+    CHECK(!v2.sourceScore.scoreV2NanPool);
     // V2 pass 不写 V1 整型分（带处理器时走 AlternateScoreProcessor）。
     CHECK_EQ(v2.sourceScore.intScore, 0);
     // V2 的 LN 头是真判定（不是显示档）。

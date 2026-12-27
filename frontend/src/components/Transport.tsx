@@ -3,8 +3,10 @@ import { playerStore } from "../app/playerStore";
 import { api } from "../api/client";
 import { fmtTime } from "./AnalysisSummary";
 import { visibleTimeMs } from "../render/maniaSkin";
+import { useT } from "../i18n";
 
 export default function Transport() {
+  const t = useT();
   const player = useSyncExternalStore(playerStore.subscribe, playerStore.get);
   // 落速显示 = UI 滑条值 (会话载入时已用回放帧 y 初始化 — 滑条为唯一速度源);
   // visibleTimeMs = 固定流速的全屏过屏时间 (ms, 与 BPM/SV 无关)。
@@ -15,7 +17,7 @@ export default function Transport() {
   return (
     <div className="transport">
       <button className="btn" onClick={() => playerStore.toggle()}>
-        {player.playing ? "暂停" : "播放"}
+        {player.playing ? t("暂停") : t("播放")}
       </button>
       <input
         type="range"
@@ -50,7 +52,7 @@ export default function Transport() {
           htmlFor="judge-toggle"
           style={player.judgementOnly ? { opacity: 0.45, cursor: "default" } : undefined}
         >
-          判定显示
+          {t("判定显示")}
         </label>
         <input
           id="judge-only-toggle"
@@ -62,7 +64,7 @@ export default function Transport() {
             api.saveLastState({ judgementOnly: v }).catch(() => {});
           }}
         />
-        <label htmlFor="judge-only-toggle">仅显示判定</label>
+        <label htmlFor="judge-only-toggle">{t("仅显示判定")}</label>
         <input
           id="offset-toggle"
           type="checkbox"
@@ -71,8 +73,8 @@ export default function Transport() {
           style={judgeDisplayOn ? undefined : { opacity: 0.45 }}
           title={
             judgeDisplayOn
-              ? "在物件框中心显示偏差值 (ms)"
-              : "需先开启判定显示"
+              ? t("在物件框中心显示偏差值 (ms)")
+              : t("需先开启判定显示")
           }
           onChange={(e) => {
             if (!judgeDisplayOn) return;
@@ -90,15 +92,15 @@ export default function Transport() {
           }
           title={
             judgeDisplayOn
-              ? "在物件框中心显示偏差值 (ms)"
-              : "需先开启判定显示"
+              ? t("在物件框中心显示偏差值 (ms)")
+              : t("需先开启判定显示")
           }
         >
-          偏差值显示
+          {t("偏差值显示")}
         </label>
       </span>
-      <span className="speed-ctl">
-        <label htmlFor="music-volume">音量</label>
+      <span className="speed-ctl volume-ctl">
+        <label htmlFor="music-volume">{t("音量")}</label>
         <input
           id="music-volume"
           type="range"
@@ -116,8 +118,8 @@ export default function Transport() {
           {Math.round(player.volume * 100)}%
         </span>
       </span>
-      <span className="speed-ctl">
-        <label htmlFor="scroll-speed">落速</label>
+      <span className="speed-ctl scroll-ctl">
+        <label htmlFor="scroll-speed">{t("落速")}</label>
         <input
           id="scroll-speed"
           type="range"

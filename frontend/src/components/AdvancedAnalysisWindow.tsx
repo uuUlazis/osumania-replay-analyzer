@@ -5,6 +5,7 @@ import { api } from "../api/client";
 import { sessionStore } from "../app/sessionStore";
 import { fmtTime } from "./AnalysisSummary";
 import type { AdvancedAnalysisResponse } from "../models/types";
+import { useT } from "../i18n";
 
 // scope = { startMs, endMs } → 选段; scope = {} → 全局; null → 关闭
 export interface AdvancedScope {
@@ -22,6 +23,7 @@ function fmtSigned3(ms: number): string {
 }
 
 export default function AdvancedAnalysisWindow({ scope, onClose }: Props) {
+  const t = useT();
   const sid = useSyncExternalStore(sessionStore.subscribe, sessionStore.get).sessionId;
   const [data, setData] = useState<AdvancedAnalysisResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -90,13 +92,16 @@ export default function AdvancedAnalysisWindow({ scope, onClose }: Props) {
     <div className="score-modal-backdrop">
       <div className="score-modal hand-modal advanced-modal">
         <div className="score-modal-head">
-          <h2>进阶数据分析</h2>
+          <h2>{t("进阶数据分析")}</h2>
           <span className="hand-subtitle">
             {isSegment && scope.startMs != null && scope.endMs != null
-              ? `选段 ${fmtTime(scope.startMs)}–${fmtTime(scope.endMs)}`
-              : "全局"}
+              ? t("选段 {start}–{end}", {
+                  start: fmtTime(scope.startMs),
+                  end: fmtTime(scope.endMs),
+                })
+              : t("全局")}
           </span>
-          <button className="btn hand-close" onClick={onClose} title="关闭 (Esc)">
+          <button className="btn hand-close" onClick={onClose} title={t("关闭 (Esc)")}>
             ✕
           </button>
         </div>
@@ -105,21 +110,21 @@ export default function AdvancedAnalysisWindow({ scope, onClose }: Props) {
             <button
               type="button"
               className={"hand-switch" + (centerToLeft ? " on-left" : " on-right")}
-              title="切换中键归属 (写入 last_state)"
+              title={t("切换中键归属 (写入 last_state)")}
               onClick={() => toggleCenter(!centerToLeft)}
             >
               <span className="hand-switch-knob" />
             </button>
-            <span className="hand-switch-text">中键归{centerToLeft ? "左" : "右"}</span>
+            <span className="hand-switch-text">{centerToLeft ? t("中键归左") : t("中键归右")}</span>
           </div>
         )}
-        {busy && <div className="hand-loading">分析中…</div>}
-        {error && <div className="hand-error">请求失败: {error}</div>}
+        {busy && <div className="hand-loading">{t("分析中…")}</div>}
+        {error && <div className="hand-error">{t("请求失败:")} {error}</div>}
         {!busy && !error && data && (
           <div className="adv-body">
             <section className="adv-section">
               <div className="adv-section-head">
-                <h3>面尾平均偏移</h3>
+                <h3>{t("面尾平均偏移")}</h3>
                 <span className="adv-unit">ms</span>
               </div>
               {data.tailOffset.hasMean ? (
@@ -127,10 +132,10 @@ export default function AdvancedAnalysisWindow({ scope, onClose }: Props) {
                   <table className="adv-table">
                     <thead>
                       <tr>
-                        <th>样本数</th>
-                        <th>平均偏移</th>
-                        <th>左手平均偏移</th>
-                        <th>右手平均偏移</th>
+                        <th>{t("样本数")}</th>
+                        <th>{t("平均偏移")}</th>
+                        <th>{t("左手平均偏移")}</th>
+                        <th>{t("右手平均偏移")}</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -151,8 +156,10 @@ export default function AdvancedAnalysisWindow({ scope, onClose }: Props) {
                     </tbody>
                   </table>
                   <div className="adv-note">
-                    左手 {data.tailOffset.leftCount} 条 · 右手{' '}
-                    {data.tailOffset.rightCount} 条
+                    {t("左手 {leftCount} 条 · 右手 {rightCount} 条", {
+                      leftCount: data.tailOffset.leftCount,
+                      rightCount: data.tailOffset.rightCount,
+                    })}
                   </div>
                 </>
               ) : (
@@ -161,25 +168,25 @@ export default function AdvancedAnalysisWindow({ scope, onClose }: Props) {
                     <span className="adv-tail-value">—</span>
                   </div>
                   <div className="adv-note">
-                    当前范围没有可用的 LN 尾偏移样本
+                    {t("当前范围没有可用的 LN 尾偏移样本")}
                   </div>
                 </>
               )}
             </section>
             <section className="adv-section">
               <div className="adv-section-head">
-                <h3>多押平均偏移</h3>
+                <h3>{t("多押平均偏移")}</h3>
                 <span className="adv-unit">ms</span>
               </div>
               {data.multiPress.length > 0 ? (
                 <table className="adv-table">
                   <thead>
                     <tr>
-                      <th>押数</th>
-                      <th>样本数</th>
-                      <th>平均偏移</th>
-                      <th>左手平均偏移</th>
-                      <th>右手平均偏移</th>
+                      <th>{t("押数")}</th>
+                      <th>{t("样本数")}</th>
+                      <th>{t("平均偏移")}</th>
+                      <th>{t("左手平均偏移")}</th>
+                      <th>{t("右手平均偏移")}</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -196,7 +203,7 @@ export default function AdvancedAnalysisWindow({ scope, onClose }: Props) {
                 </table>
               ) : (
                 <div className="adv-note">
-                  当前范围没有符合押数门槛的多押样本
+                  {t("当前范围没有符合押数门槛的多押样本")}
                 </div>
               )}
             </section>

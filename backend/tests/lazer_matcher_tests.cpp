@@ -16,6 +16,7 @@
 // 全部时点为整数毫秒 (与 .osr 帧粒度一致); OD5 NM 窗: 19.5/49.5/82.5/112.5/136.5/173.5。
 #include "lazer/lazer_format.h"
 #include "mania/lazer_matcher.h"
+#include "replay/osr_reader.h"
 
 #include <cmath>
 #include <cstdio>
@@ -978,6 +979,100 @@ void testInvertThenRandom() {
     printf("[IN+RD compose] ok\n");
 }
 
+// ---- lazer 计分 / Combo (ScoreProcessor + ManiaScoreProcessor 移植) ----
+void testLazerScoreSingleNote() {
+    // 单 rice Perfect: combo=1, maxComboPortion=300*0.5=150, progress=1,
+    // acc=305/305=1 → round(150000+850000*1)=1000000.
+    std::vector<ManiaHitObject> objs{note(0, 0, 0)};
+    Frames f;
+    f.press(0, 1u << 0);
+    f.release(100, 1u << 0);
+    LazerMatchResult r = matchLazer(objs, f.v, opts());
+    CHECK_EQ(r.counts.perfect, 1);
+    CHECK_EQ(r.match.sourceScore.maxCombo, 1);
+    CHECK_EQ(r.match.sourceScore.currentCombo, 1);
+    CHECK_EQ(r.match.sourceScore.lazerScoreWithoutMods, 1000000);
+    CHECK_EQ(r.match.sourceScore.lazerScore, 1000000);
+
+    // 单 rice Miss: accuracy 0, combo 0, 分数 0。
+    Frames missF;
+    missF.tick(1200);
+    LazerMatchResult rm = matchLazer(objs, missF.v, opts());
+    CHECK_EQ(rm.counts.miss, 1);
+    CHECK_EQ(rm.match.sourceScore.maxCombo, 0);
+    CHECK_EQ(rm.match.sourceScore.lazerScoreWithoutMods, 0);
+    CHECK_EQ(rm.match.sourceScore.lazerScore, 0);
+}
+
+void testLazerScoreHold() {
+    // 整条 LN 头尾 Perfect: N=2, 两次 combo=1,2, 分数 1000000, combo 2。
+    {
+        std::vector<ManiaHitObject> objs{hold(0, 0, 0, 1000)};
+        Frames f;
+        f.press(0, 1u << 0);
+        f.release(1000, 1u << 0);
+        LazerMatchResult r = matchLazer(objs, f.v, opts());
+        CHECK_EQ(r.counts.perfect, 2);
+        CHECK_EQ(r.match.sourceScore.maxCombo, 2);
+        CHECK_EQ(r.match.sourceScore.lazerScoreWithoutMods, 1000000);
+    }
+    // 头 Perfect + 尾 Miss (未松开): acc=305/610=0.5, judged=2/2;
+    // comboPortion=300*f(1)=150, maxComboPortion=300*(f1+f2)=300 → progress 0.5;
+    // score = round(150000*0.5 + 850000*0.5^(2+1)) = 75000 + 106250 = 181250。
+    {
+        std::vector<ManiaHitObject> objs{hold(0, 0, 0, 1000)};
+        Frames f;
+        f.press(0, 1u << 0);
+        f.tick(1400);
+        LazerMatchResult r = matchLazer(objs, f.v, opts());
+        CHECK_EQ(r.counts.perfect, 1);
+        CHECK_EQ(r.counts.miss, 1);
+        CHECK_EQ(r.match.sourceScore.maxCombo, 1);
+        CHECK_EQ(r.match.sourceScore.lazerScoreWithoutMods, 181250);
+    }
+    // 提前松手超窗: body 立即 ComboBreak，之后另一列 rice Perfect 重新从 combo1
+    // 开始; 避免把断带推迟到尾 Miss 导致中间 rice 被计为 combo2。
+    {
+        std::vector<ManiaHitObject> objs{hold(0, 0, 0, 3000), note(1, 1, 1500)};
+        Frames f;
+        f.press(0, 1u << 0);
+        f.release(1000, 1u << 0);
+        f.press(1500, 1u << 1);
+        f.release(1600, 1u << 1);
+        f.tick(3400);
+        LazerMatchResult r = matchLazer(objs, f.v, opts());
+        CHECK_EQ(r.counts.perfect, 2);  // LN head + rice
+        CHECK_EQ(r.counts.miss, 1);     // LN tail
+        CHECK_EQ(r.match.sourceScore.maxCombo, 1);
+    }
+}
+
+void testLazerScoreMultiplier() {
+    LazerMod nf; nf.acronym = "NF";
+    LazerMod ez; ez.acronym = "EZ";
+    LazerMod ht; ht.acronym = "HT";
+    LazerMod k4; k4.acronym = "4K";
+    LazerMod cl; cl.acronym = "CL";
+    LazerMod sv2; sv2.acronym = "SV2";
+    CHECK(nearly(lazerManiaScoreMultiplier({nf}), 0.5));
+    CHECK(nearly(lazerManiaScoreMultiplier({nf, ez, k4}), 0.225));
+    CHECK(nearly(lazerManiaScoreMultiplier({ht}), 0.3));
+    CHECK(nearly(lazerManiaScoreMultiplier({cl, sv2}), 1.0));
+    CHECK(nearly(lazerManiaScoreMultiplierFromStableMods(kModNoFail | kModEasy), 0.25));
+    CHECK(nearly(lazerManiaScoreMultiplierFromStableMods(kModHalfTime), 0.3));
+    CHECK(nearly(lazerManiaScoreMultiplierFromStableMods(kModKey4), 0.9));
+    CHECK(nearly(lazerManiaScoreMultiplierFromStableMods(kModDoubleTime), 1.0));
+    // NF 的 0.5 倍率作用于 TotalScore (TotalScoreWithoutMods 不变)。
+    std::vector<ManiaHitObject> objs{note(0, 0, 0)};
+    Frames f;
+    f.press(0, 1u << 0);
+    LazerMatchOptions o = opts();
+    o.scoreMultiplier = 0.5;
+    LazerMatchResult r = matchLazer(objs, f.v, o);
+    CHECK_EQ(r.match.sourceScore.lazerScoreWithoutMods, 1000000);
+    CHECK_EQ(r.match.sourceScore.lazerScore, 500000);
+}
+
 }  // namespace
 
 int main() {
@@ -1012,6 +1107,9 @@ int main() {
         {"difficultyAdjustOd", testDifficultyAdjustOd},
         {"classicWindows", testClassicWindows},
         {"scoreV2Windows", testScoreV2Windows},
+        {"lazerScoreSingleNote", testLazerScoreSingleNote},
+        {"lazerScoreHold", testLazerScoreHold},
+        {"lazerScoreMultiplier", testLazerScoreMultiplier},
         {"invertThenRandom", testInvertThenRandom},
     };
     for (const Case& c : cases) {

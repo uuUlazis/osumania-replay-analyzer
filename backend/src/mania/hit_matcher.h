@@ -118,6 +118,9 @@ struct SourceScoreSummary {
     int32_t scoreV2 = 0;         // ManiaScoreV2Processor.Obf007870()
     bool scoreV2NanPool = false; // 0/0 ⇒ NaN ⇒ conv.i4 = 0x80000000 (spec 03 Q1)
     int64_t lnTickCount = 0;     // 100 ms LN tick (flags 7) 次数
+    // lazer 计分 (ManiaScoreProcessor 移植): TotalScore / TotalScoreWithoutMods。
+    int64_t lazerScore = 0;
+    int64_t lazerScoreWithoutMods = 0;
 };
 
 struct MatchResult {

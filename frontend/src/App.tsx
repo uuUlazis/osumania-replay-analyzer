@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { api, ApiError } from "./api/client";
 import { sessionStore, type SessionSnapshot } from "./app/sessionStore";
 import { playerStore } from "./app/playerStore";
-import type { ScoreSourceMode } from "./models/types";
+import type { RulesSwitchTarget, ScoreSourceMode } from "./models/types";
 import Layout from "./components/Layout";
 import FileLoader from "./components/FileLoader";
 import ScoreBrowser from "./components/ScoreBrowser";
@@ -11,24 +11,36 @@ import AdvancedAnalysisWindow, {
   type AdvancedScope,
 } from "./components/AdvancedAnalysisWindow";
 import InputAnomalyPanel from "./components/InputAnomalyPanel";
+import RecalcDialog, { type StableRules } from "./components/RecalcDialog";
+import UpdateDialog from "./components/UpdateDialog";
 import AnalysisSummary from "./components/AnalysisSummary";
 import SegmentPanel from "./components/SegmentPanel";
 import ReplayPreview from "./components/ReplayPreview";
 import Timeline from "./components/Timeline";
 import Transport from "./components/Transport";
 import AudioSync from "./components/AudioSync";
+import { setLanguage, useLanguage, useT } from "./i18n";
 
 export default function App() {
+  const t = useT();
+  const language = useLanguage();
   const [snap, setSnap] = useState<SessionSnapshot>(sessionStore.get());
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   // 数据源模式: stable (.osr / scores.db) | lazer (lazer 数据目录)
   // 持久化到 last_state.scoreSourceMode
   const [mode, setMode] = useState<ScoreSourceMode>("stable");
+  // 跨模式重算确认窗的目标模式 (null = 未打开)
+  const [recalcTarget, setRecalcTarget] = useState<ScoreSourceMode | null>(null);
+  // stable 目标口径选择: 仅本次运行记住; 点“是”时更新, 重启回到 V1
+  const [stableRulesMemory, setStableRulesMemory] = useState<StableRules>("v1");
   const [scoresDb, setScoresDb] = useState<
     (import("./models/types").ScoresLoadResult & { path: string }) | null
   >(null);
   const [browserOpen, setBrowserOpen] = useState(false);
+  // 应用内更新弹窗与当前应用版本 (版本来自 /api/app/info)
+  const [updateOpen, setUpdateOpen] = useState(false);
+  const [appVersion, setAppVersion] = useState<string | null>(null);
   // 左右手分析小窗: null=关; {}=全局; {startMs,endMs}=选段 (两处入口共用一窗)
   const [handScope, setHandScope] = useState<HandScope | null>(null);
   // 进阶数据分析小窗 (同样两处入口共用一窗)
@@ -45,6 +57,18 @@ export default function App() {
   } | null>(null);
 
   useEffect(() => sessionStore.subscribe(() => setSnap(sessionStore.get())), []);
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .appInfo()
+      .then((info) => {
+        if (!cancelled) setAppVersion(info.version || null);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
   useEffect(() => {
     api
       .lastState()
@@ -63,6 +87,8 @@ export default function App() {
         // 上次数据源模式: 从 config 恢复 (无记录时默认 stable);
         // 切换时 scoreSourceMode 持久化到 last_state (见 switchMode)。
         if (s && s.scoreSourceMode === "lazer") setMode("lazer");
+        if (s && (s.language === "zh" || s.language === "en"))
+          setLanguage(s.language);
       })
       .catch(() => {});
   }, []);
@@ -259,10 +285,9 @@ export default function App() {
     [hydrateSession, skinFolder],
   );
 
-  // 模式切换: 清理进行中的会话/列表状态 (跟随现有清理逻辑),
-  // 并把选择持久化到 last_state.scoreSourceMode
-  const switchMode = (m: ScoreSourceMode) => {
-    if (m === mode || loading) return;
+  // 真正执行模式切换的回退路径: 清空当前会话, 保留成绩库与皮肤路径;
+  // 并把选择持久化到 last_state.scoreSourceMode。
+  const applyModeSwitch = (m: ScoreSourceMode) => {
     setMode(m);
     setError(null);
     setBrowserOpen(false);
@@ -273,6 +298,88 @@ export default function App() {
     playerStore.setSelection(null);
     playerStore.seek(0);
     api.saveLastState({ scoreSourceMode: m }).catch(() => {});
+  };
+
+  // 顶栏入口: 未载入回放时保持原有直接切换; 已载入时先询问是否按目标口径重算。
+  const requestModeSwitch = (m: ScoreSourceMode) => {
+    if (m === mode || loading) return;
+    if (!snap.sessionId) {
+      applyModeSwitch(m);
+      return;
+    }
+    setRecalcTarget(m);
+  };
+
+  const cancelRecalc = useCallback(() => setRecalcTarget(null), []);
+
+  // 总览 ACC 旁口径开关: 直接切换同一会话口径并重新 hydrate, 不弹确认窗;
+  // 成功后状态按一次新分析处理, 失败保留当前口径并显示错误。
+  const applyRulesSwitch = async (target: RulesSwitchTarget) => {
+    const sid = snap.sessionId;
+    if (!sid || loading) return;
+    setLoading(true);
+    setError(null);
+    try {
+      if (target.kind === "stable") {
+        await api.setStableRules(sid, target.rules);
+        setStableRulesMemory(target.rules);
+      } else {
+        await api.setLazerClassic(sid, target.classic);
+      }
+      await hydrateSession(sid);
+      setHandScope(null);
+      setAdvancedScope(null);
+      setAnomalyOpen(false);
+      setAnomalyThreshold(20);
+      setBrowserOpen(false);
+    } catch (e) {
+      const msg = e instanceof ApiError ? `${e.code}: ${e.message}` : String(e);
+      setError(msg);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // 弹窗选“否”/“仅切换模式”: 按现有回退逻辑切模式并清空当前分析。
+  const fallbackFromRecalc = () => {
+    if (!recalcTarget) return;
+    const target = recalcTarget;
+    setRecalcTarget(null);
+    applyModeSwitch(target);
+  };
+
+  // 弹窗选“是”: 同一会话按目标引擎重算, 成功后再 hydrate 并切换顶栏模式。
+  // 出错时留在原模式并保留当前分析 (不回退清空)。
+  const confirmRecalc = async (stableRules: StableRules | undefined) => {
+    const target = recalcTarget;
+    const sid = snap.sessionId;
+    if (!target || !sid) return;
+    setRecalcTarget(null);
+    if (target === "stable") setStableRulesMemory(stableRules ?? "v1");
+    setLoading(true);
+    setError(null);
+    try {
+      await api.recalculate(
+        sid,
+        target,
+        target === "stable" ? (stableRules ?? "v1") : undefined,
+      );
+      await hydrateSession(sid);
+      // 按一次新分析处理: 关闭左右手/进阶/异常输入浮层;
+      // 会话/皮肤/音频/成绩库路径保留在同一 sessionId 上。
+      setHandScope(null);
+      setAdvancedScope(null);
+      setAnomalyOpen(false);
+      setAnomalyThreshold(20);
+      setBrowserOpen(false);
+      setMode(target);
+      api.saveLastState({ scoreSourceMode: target }).catch(() => {});
+    } catch (e) {
+      const msg = e instanceof ApiError ? `${e.code}: ${e.message}` : String(e);
+      setError(msg);
+    } finally {
+      setLoading(false);
+    }
   };
 
   const applySkin = (folder: string | undefined) => {
@@ -287,6 +394,7 @@ export default function App() {
   };
 
   const closeAnomalies = useCallback(() => setAnomalyOpen(false), []);
+  const closeUpdate = useCallback(() => setUpdateOpen(false), []);
 
   const ready = snap.sessionId !== null;
 
@@ -296,32 +404,68 @@ export default function App() {
     api.saveLastState({ debugLog: v }).catch(() => {});
   };
 
+  // 界面语言: 立即生效并持久化到 last_state (下次启动恢复)。
+  const changeLanguage = (lang: "zh" | "en") => {
+    setLanguage(lang);
+    api.saveLastState({ language: lang }).catch(() => {});
+  };
+
   return (
     <Layout title="osu!mania Replay Analyzer">
       <div className="topbar">
         <h1>osu!mania Replay Analyzer</h1>
+        <div className="app-version-group">
+          {appVersion && (
+            <span className="app-version" title={t("当前应用版本")}>
+              v{appVersion}
+            </span>
+          )}
+          <button
+            type="button"
+            className="btn update-check-btn"
+            onClick={() => setUpdateOpen(true)}
+          >
+            {t("检查更新")}
+          </button>
+        </div>
         <div className="spacer" />
+        <div className="mode-switch lang-switch" role="group" aria-label={t("语言")}>
+          <button
+            type="button"
+            className={"mode-btn" + (language === "zh" ? " active" : "")}
+            onClick={() => changeLanguage("zh")}
+          >
+            中文
+          </button>
+          <button
+            type="button"
+            className={"mode-btn" + (language === "en" ? " active" : "")}
+            onClick={() => changeLanguage("en")}
+          >
+            English
+          </button>
+        </div>
         <label
           style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 13, cursor: "pointer" }}
-          title="开启后在 exe 同级 debug/debug.log 记录会话/错误/SR 计算等诊断日志"
+          title={t("开启后在 exe 同级 debug/debug.log 记录会话/错误/SR 计算等诊断日志")}
         >
           <input type="checkbox" checked={debugLog} onChange={(e) => toggleDebugLog(e.target.checked)} />
-          输出调试日志
+          {t("输出调试日志")}
         </label>
-        <div className="mode-switch" role="group" aria-label="数据源模式">
+        <div className="mode-switch" role="group" aria-label={t("数据源模式")}>
           <button
             className={"mode-btn" + (mode === "stable" ? " active" : "")}
             disabled={loading}
-            title="stable 数据通道 (.osr 回放 / scores.db 成绩库)"
-            onClick={() => switchMode("stable")}
+            title={t("stable 数据通道 (.osr 回放 / scores.db 成绩库)")}
+            onClick={() => requestModeSwitch("stable")}
           >
             stable
           </button>
           <button
             className={"mode-btn" + (mode === "lazer" ? " active" : "")}
             disabled={loading}
-            title="lazer 数据通道 (lazer 数据目录成绩库)"
-            onClick={() => switchMode("lazer")}
+            title={t("lazer 数据通道 (lazer 数据目录成绩库)")}
+            onClick={() => requestModeSwitch("lazer")}
           >
             lazer
           </button>
@@ -382,8 +526,8 @@ export default function App() {
           {!ready && !error && (
             <div className="empty-hint">
               {mode === "lazer"
-                ? "绑定 lazer 数据目录后，从成绩库载入 lazer 成绩开始分析"
-                : "选择 .osr 回放与对应 .osu 谱面开始分析"}
+                ? t("绑定 lazer 数据目录后，从成绩库载入 lazer 成绩开始分析")
+                : t("选择 .osr 回放与对应 .osu 谱面开始分析")}
             </div>
           )}
           {ready && (
@@ -391,6 +535,8 @@ export default function App() {
               <AnalysisSummary
                 onOpenHandAnalysis={() => setHandScope({})}
                 onOpenAdvancedAnalysis={() => setAdvancedScope({})}
+                onRequestRulesSwitch={(target) => void applyRulesSwitch(target)}
+                rulesBusy={loading}
               />
               <SegmentPanel
                 onOpenHandAnalysis={(range) => setHandScope(range)}
@@ -416,6 +562,20 @@ export default function App() {
         onThresholdChange={setAnomalyThreshold}
         onClose={closeAnomalies}
       />
+      {updateOpen && <UpdateDialog onClose={closeUpdate} />}
+      {recalcTarget && (
+        <RecalcDialog
+          target={recalcTarget}
+          support={snap.analysis?.recalcSupport?.[recalcTarget]}
+          initialStableRules={stableRulesMemory}
+          showStableNotice={
+            recalcTarget === "stable" && snap.analysis?.sourceMode === "lazer"
+          }
+          onCancel={cancelRecalc}
+          onFallback={fallbackFromRecalc}
+          onConfirm={(rules) => void confirmRecalc(rules)}
+        />
+      )}
     </Layout>
   );
 }

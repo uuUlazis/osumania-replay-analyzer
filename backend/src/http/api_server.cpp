@@ -8,6 +8,7 @@
 #include "io/md5.h"
 #include "lazer/lazer_scan.h"
 #include "mania/analysis.h"
+#include "mania/cross_mode.h"
 #include "mania/hit_matcher.h"
 #include "mania/input_anomaly.h"
 #include "mania/judgement.h"
@@ -36,12 +37,16 @@
 #include "scores/scores_db.h"
 #include "session/session_store.h"
 #include "skin/skin_loader.h"
+#include "update/update.h"
 
 #include <httplib.h>
 #include <nlohmann/json.hpp>
 
+#include <windows.h>
 #include <objbase.h>  // CoInitializeEx (native dialogs)
+#include <shellapi.h> // ShellExecuteW (open release page)
 #include <shlobj.h>   // SHGetFolderPathW (last-state location)
+#include <thread>
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -304,6 +309,18 @@ json windowsJson(const ManiaWindows& w) {
 
 // acc 保留 5 位小数 (既有 accuracy 字段的既有精度, 保持输出逐位不变)。
 double round5(double v) { return std::round(v * 100000.0) / 100000.0; }
+json recalcIssueJson(const CrossModeIssue& issue) {
+    return json{{"code", issue.code}, {"mod", issue.mod}};
+}
+json recalcSupportJson(const OsrHeader& header) {
+    auto side = [&header](bool targetLazer) {
+        CrossModeSupport support = crossModeSupport(header, targetLazer);
+        json arr = json::array();
+        for (const auto& issue : support.issues) arr.push_back(recalcIssueJson(issue));
+        return json{{"ok", support.ok()}, {"unsupported", std::move(arr)}};
+    };
+    return json{{"stable", side(false)}, {"lazer", side(true)}};
+}
 // ---- Hands aggregation (POST /api/analysis/{sid}/hands) ----
 struct HandBucket {
     int64_t max = 0, c300 = 0, c200 = 0, c100 = 0, c50 = 0;
@@ -1265,6 +1282,17 @@ LoadOutcome loadReplaySession(const std::string& replayPath,
     GlobalAnalysis analysis;
     // L3: lazer 转换 mod 的复现备注 (如 RD 缺 seed), 透出到 /summary lazer 块。
     std::vector<std::string> lazerModNotes;
+    // Same-source profile switch state (see cross_mode.h): original stable
+    // V1/V2 detection + original lazer CL mod presence + effective lazer opts.
+    bool sourceRulesScoreV2 = false;
+    bool lazerClassic = false;
+    bool sourceLazerClassic = false;
+    bool hasLazerOptions = false;
+    LazerMatchOptions lazerOptions;
+    if (osr.header.isLazer) {
+        for (const LazerMod& m : osr.header.lazerExtra.mods)
+            if (m.acronym == "CL") { sourceLazerClassic = true; break; }
+    }
 
     if (osr.header.isLazer) {
         // ---- L2: lazer 判定 profile 重建 (mania/lazer_matcher, 与 stable 引擎并列) ----
@@ -1359,9 +1387,13 @@ LoadOutcome loadReplaySession(const std::string& replayPath,
                 }
             }
         }
+        lo.scoreMultiplier = lazerManiaScoreMultiplier(osr.header.lazerExtra.mods);
         LazerMatchResult lm = matchLazer(beatmap.objects, frames, lo);
         match = lm.match;
         matchV2 = lm.match;   // 下游 segment/holds/summary 全走 lazer 重建 (V2=305 权重)
+        lazerClassic = lo.classic;
+        lazerOptions = lo;
+        hasLazerOptions = true;
         scoreV2Replay = true; // rulesScoreV2=true ⇒ analyzeSegment 端点吃 lazer 重建
         stableCountMode = false; // lazer 计数天然头尾分计 (pairwise), 无 stable 单位口径
         analysis = analyzeMatch(match, keyCount);
@@ -1438,6 +1470,7 @@ LoadOutcome loadReplaySession(const std::string& replayPath,
         const bool countsV1 = lnCount > 0 && declaredTotal == noteCount;
         const bool modsScoreV2 = (osr.header.mods & kModScoreV2) != 0;
         scoreV2Replay = countsV2 || (!countsV1 && modsScoreV2);
+        sourceRulesScoreV2 = scoreV2Replay;
         analysis =
             analyzeMatch(scoreV2Replay ? matchV2 : match, keyCount);
 
@@ -1472,6 +1505,13 @@ LoadOutcome loadReplaySession(const std::string& replayPath,
     session.analysis = std::move(analysis);
     session.stableCountMode = stableCountMode;
     session.rulesScoreV2 = scoreV2Replay;
+    session.rulesLazer = session.isLazer;
+    session.recalculated = false;
+    session.sourceRulesScoreV2 = sourceRulesScoreV2;
+    session.lazerClassic = lazerClassic;
+    session.sourceLazerClassic = sourceLazerClassic;
+    session.hasLazerOptions = hasLazerOptions;
+    session.lazerOptions = lazerOptions;
     session.lazerModNotes = std::move(lazerModNotes);
     if (!audioPath.empty()) {
         std::error_code ec;
@@ -1632,8 +1672,157 @@ void ApiServer::registerRoutes(httplib::Server& svr) {
     svr.Get("/api/app/info", [](const httplib::Request&, httplib::Response& res) {
         res.set_content(okResponse(json{
             {"name", "osu!mania Replay Analyzer"},
+            {"version", MANIA_REPLAY_ANALYZER_VERSION},
             {"apiVersion", 1},
             {"platform", "windows"}}).dump(),
+                        "application/json");
+    });
+
+    // ---- In-app update (manual check only; no background network access) ----
+    svr.Post("/api/update/check", [](const httplib::Request& req,
+                                   httplib::Response& res) {
+        mra::update::CheckResult result;
+        const mra::update::UpdateError err = mra::update::checkForUpdate(
+            MANIA_REPLAY_ANALYZER_VERSION, result);
+        if (!err.ok()) {
+            const int status = err.code == "UPDATE_RATE_LIMITED" ? 429 : 502;
+            return sendError(req, res, status, err.code, err.message);
+        }
+        json asset = nullptr;
+        if (result.hasUpdate && !result.asset.name.empty()) {
+            asset = json{{"name", result.asset.name},
+                         {"url", result.asset.url},
+                         {"size", result.asset.size},
+                         {"sha256", result.asset.sha256}};
+        }
+        res.set_content(okResponse(json{
+            {"currentVersion", result.currentVersion},
+            {"latestVersion", result.latestVersion},
+            {"hasUpdate", result.hasUpdate},
+            {"releaseUrl", result.releaseUrl},
+            {"releaseNotes", result.releaseNotes},
+            {"asset", asset},
+            {"canInstall", result.canInstall}}).dump(),
+                        "application/json");
+    });
+    svr.Post("/api/update/prepare", [](const httplib::Request& req,
+                                     httplib::Response& res) {
+        json body = json::object();
+        if (!req.body.empty()) {
+            try {
+                body = json::parse(req.body);
+            } catch (...) {
+                return sendError(req, res, 400, "INVALID_JSON",
+                                 "request body is not valid JSON");
+            }
+        }
+        if (!body.is_object())
+            return sendError(req, res, 400, "INVALID_JSON",
+                             "request body must be a JSON object");
+        const std::string version =
+            body.contains("version") && body["version"].is_string()
+                ? body["version"].get<std::string>()
+                : std::string();
+        std::filesystem::path stagedDir;
+        std::string preparedVersion;
+        int64_t size = 0;
+        const mra::update::UpdateError err = mra::update::prepareUpdate(
+            MANIA_REPLAY_ANALYZER_VERSION, version,
+            mra::update::currentInstallDir(), stagedDir, preparedVersion, size);
+        if (!err.ok()) {
+            int status = 422;
+            if (err.code == "UPDATE_RATE_LIMITED") status = 429;
+            else if (err.code == "UPDATE_CHANGED" ||
+                     err.code == "UPDATE_NO_PERMISSION" ||
+                     err.code == "UPDATE_OTHER_INSTANCE")
+                status = 409;
+            else if (err.code == "UPDATE_CHECK_FAILED") status = 502;
+            return sendError(req, res, status, err.code, err.message);
+        }
+        res.set_content(okResponse(json{{"version", preparedVersion},
+                                        {"ready", true},
+                                        {"size", size}}).dump(),
+                        "application/json");
+    });
+    svr.Post("/api/update/apply", [](const httplib::Request& req, httplib::Response& res) {
+        json body;
+        try {
+            body = json::parse(req.body);
+        } catch (...) {
+            return sendError(req, res, 400, "INVALID_JSON",
+                             "request body is not valid JSON");
+        }
+        if (!body.is_object())
+            return sendError(req, res, 400, "INVALID_JSON",
+                             "request body must be a JSON object");
+        const std::string version =
+            body.contains("version") && body["version"].is_string()
+                ? body["version"].get<std::string>()
+                : std::string();
+        const auto parsed = mra::update::parseVersion(version);
+        if (!parsed)
+            return sendError(req, res, 400, "INVALID_VERSION",
+                             "version is not valid");
+        const std::filesystem::path installDir = mra::update::currentInstallDir();
+        const std::filesystem::path stagedDir =
+            mra::update::stagedDirFor(installDir, version);
+        std::error_code ec;
+        if (!std::filesystem::is_regular_file(
+                stagedDir / L"ManiaReplayAnalyzer.exe", ec) ||
+            !std::filesystem::is_regular_file(
+                stagedDir / L"frontend" / L"dist" / L"index.html", ec))
+            return sendError(req, res, 409, "UPDATE_STAGING_MISSING",
+                             "staged update is missing or incomplete");
+        mra::update::Version fileVersion;
+        if (!mra::update::getFileProductVersion(
+                stagedDir / L"ManiaReplayAnalyzer.exe", fileVersion) ||
+            mra::update::compareVersions(fileVersion, *parsed) != 0)
+            return sendError(req, res, 409, "UPDATE_STAGING_MISMATCH",
+                             "staged executable version does not match the request");
+        const mra::update::UpdateError err = mra::update::spawnUpdateHelper(
+            installDir, stagedDir, version, ::GetCurrentProcessId());
+        if (!err.ok())
+            return sendError(req, res, 500, err.code, err.message);
+        res.set_content(okResponse(json{{"restarting", true}}).dump(),
+                        "application/json");
+        // Let the HTTP response flush before the helper's wait on this PID ends.
+        std::thread([]() {
+            ::Sleep(700);
+            ::ExitProcess(0);
+        }).detach();
+    });
+    svr.Post("/api/update/open-release", [](const httplib::Request& req,
+                                          httplib::Response& res) {
+        json body;
+        try {
+            body = json::parse(req.body);
+        } catch (...) {
+            return sendError(req, res, 400, "INVALID_JSON",
+                             "request body is not valid JSON");
+        }
+        if (!body.is_object() || !body.contains("url") || !body["url"].is_string())
+            return sendError(req, res, 400, "INVALID_URL", "missing release URL");
+        const std::string url = body["url"].get<std::string>();
+        const std::string prefix =
+            "https://github.com/uuUlazis/osumania-replay-analyzer/releases";
+        bool okUrl = url.size() <= 512 && url.rfind(prefix, 0) == 0;
+        if (okUrl && url.size() > prefix.size()) {
+            const char next = url[prefix.size()];
+            okUrl = next == '/' || next == '?' || next == '#';
+        }
+        for (unsigned char c : url) {
+            if (c < 0x21 || c >= 0x7f) okUrl = false;
+        }
+        if (!okUrl)
+            return sendError(req, res, 400, "INVALID_URL",
+                             "only project release URLs may be opened");
+        const HINSTANCE result = ::ShellExecuteW(nullptr, L"open",
+                                                 mra::utf8ToWide(url).c_str(),
+                                                 nullptr, nullptr, SW_SHOWNORMAL);
+        if (reinterpret_cast<INT_PTR>(result) <= 32)
+            return sendError(req, res, 500, "OPEN_URL_FAILED",
+                             "cannot open the release page in the browser");
+        res.set_content(okResponse(json{{"opened", true}}).dump(),
                         "application/json");
     });
 
@@ -1664,6 +1853,138 @@ void ApiServer::registerRoutes(httplib::Server& svr) {
             return sendError(req, res, 422, out.errorCode, out.message);
         res.set_content(
             okResponse(json{{"sessionId", out.sessionId}}).dump(),
+            "application/json");
+    });
+
+    // ---- Cross-mode recalculation (stable <-> lazer, same loaded replay) ----
+    svr.Post(R"(/api/replays/([^/]+)/recalculate)",
+             [](const httplib::Request& req, httplib::Response& res) {
+        const std::string id = req.matches[1];
+        ReplaySession s;
+        if (!SessionStore::instance().get(id, s))
+            return sendError(req, res, 404, "SESSION_NOT_FOUND",
+                             "unknown session id");
+        json body;
+        try {
+            body = json::parse(req.body);
+        } catch (...) {
+            return sendError(req, res, 400, "INVALID_JSON",
+                             "request body is not valid JSON");
+        }
+        const std::string targetMode = body.value("target", "");
+        std::string stableRules;
+        CrossTarget target = CrossTarget::Lazer;
+        if (targetMode == "lazer") {
+            target = CrossTarget::Lazer;
+        } else if (targetMode == "stable") {
+            stableRules = body.value("stableRules", "");
+            if (stableRules != "v1" && stableRules != "v2")
+                return sendError(req, res, 400, "INVALID_STABLE_RULES",
+                                 "stableRules must be v1 or v2");
+            target = stableRules == "v2" ? CrossTarget::StableV2
+                                          : CrossTarget::StableV1;
+        } else {
+            return sendError(req, res, 400, "INVALID_TARGET",
+                             "target must be stable or lazer");
+        }
+        CrossRecalcResult rr = recalculateSession(s, target);
+        if (!rr.ok) {
+            json details = json::object();
+            if (!rr.issues.empty()) {
+                json arr = json::array();
+                for (const auto& issue : rr.issues)
+                    arr.push_back(recalcIssueJson(issue));
+                details["unsupported"] = std::move(arr);
+            }
+            const int status = rr.errorCode == "SESSION_NOT_READY" ? 409 : 422;
+            return sendError(req, res, status, rr.errorCode, rr.message, details);
+        }
+        if (!SessionStore::instance().replace(id, std::move(s)))
+            return sendError(req, res, 404, "SESSION_NOT_FOUND",
+                             "unknown session id");
+        debuglog::log("recalc " + id + " -> " + targetMode +
+                      (stableRules.empty() ? "" : (" " + stableRules)));
+        res.set_content(
+            okResponse(json{{"sessionId", id},
+                            {"target", targetMode},
+                            {"stableRules", stableRules.empty()
+                                                 ? json(nullptr)
+                                                 : json(stableRules)}}).dump(),
+            "application/json");
+    });
+
+    // ---- Same-source profile switch: stable V1 <-> V2 (already-computed passes) ----
+    svr.Post(R"(/api/replays/([^/]+)/stable-rules)",
+             [](const httplib::Request& req, httplib::Response& res) {
+        const std::string id = req.matches[1];
+        ReplaySession s;
+        if (!SessionStore::instance().get(id, s))
+            return sendError(req, res, 404, "SESSION_NOT_FOUND",
+                             "unknown session id");
+        json body;
+        try {
+            body = json::parse(req.body);
+        } catch (...) {
+            return sendError(req, res, 400, "INVALID_JSON",
+                             "request body is not valid JSON");
+        }
+        const std::string rules = body.value("rules", "");
+        if (rules != "v1" && rules != "v2")
+            return sendError(req, res, 400, "INVALID_RULES",
+                             "rules must be v1 or v2");
+        CrossRecalcResult rr = applyStableRules(s, rules == "v2");
+        if (!rr.ok) {
+            const int status =
+                (rr.errorCode == "SESSION_NOT_READY" ||
+                 rr.errorCode == "PROFILE_NOT_STABLE")
+                    ? 409 : 422;
+            return sendError(req, res, status, rr.errorCode, rr.message);
+        }
+        if (!SessionStore::instance().replace(id, std::move(s)))
+            return sendError(req, res, 404, "SESSION_NOT_FOUND",
+                             "unknown session id");
+        debuglog::log("stable-rules " + id + " -> " + rules);
+        res.set_content(
+            okResponse(json{{"sessionId", id}, {"rulesProfile", rules}}).dump(),
+            "application/json");
+    });
+
+    // ---- Same-source profile switch: lazer no-CL <-> CL (rerun lazer engine) ----
+    svr.Post(R"(/api/replays/([^/]+)/lazer-classic)",
+             [](const httplib::Request& req, httplib::Response& res) {
+        const std::string id = req.matches[1];
+        ReplaySession s;
+        if (!SessionStore::instance().get(id, s))
+            return sendError(req, res, 404, "SESSION_NOT_FOUND",
+                             "unknown session id");
+        json body;
+        try {
+            body = json::parse(req.body);
+        } catch (...) {
+            return sendError(req, res, 400, "INVALID_JSON",
+                             "request body is not valid JSON");
+        }
+        if (!body.contains("classic") || !body["classic"].is_boolean())
+            return sendError(req, res, 400, "INVALID_CLASSIC",
+                             "classic must be a boolean");
+        const bool classic = body["classic"].get<bool>();
+        CrossRecalcResult rr = applyLazerClassic(s, classic);
+        if (!rr.ok) {
+            const int status =
+                (rr.errorCode == "SESSION_NOT_READY" ||
+                 rr.errorCode == "PROFILE_NOT_LAZER" ||
+                 rr.errorCode == "LAZER_OPTIONS_UNAVAILABLE")
+                    ? 409 : 422;
+            return sendError(req, res, status, rr.errorCode, rr.message);
+        }
+        if (!SessionStore::instance().replace(id, std::move(s)))
+            return sendError(req, res, 404, "SESSION_NOT_FOUND",
+                             "unknown session id");
+        debuglog::log("lazer-classic " + id + " -> " +
+                      (classic ? "CL" : "noCL"));
+        res.set_content(
+            okResponse(json{{"sessionId", id}, {"lazerClassic", classic}})
+                .dump(),
             "application/json");
     });
 
@@ -1832,6 +2153,15 @@ void ApiServer::registerRoutes(httplib::Server& svr) {
         // session's count mode was picked at load time by matching totals.
         const OsrHeader& h = s.replay.header;
         const bool stableMode = s.stableCountMode;
+        // Same-source profile switch: active profile differs from the one the
+        // source replay was recorded/detected with (without a cross-mode recalc).
+        const bool profileConverted =
+            !s.recalculated &&
+            ((!s.rulesLazer && !s.isLazer &&
+              s.rulesScoreV2 != s.sourceRulesScoreV2) ||
+             (s.rulesLazer && s.isLazer &&
+              s.lazerClassic != s.sourceLazerClassic));
+        const bool converted = s.recalculated || profileConverted;
         const JudgementCounts& shownCounts =
             stableMode ? g.stableCounts : g.counts;
         const int64_t declaredTotal =
@@ -1844,8 +2174,13 @@ void ApiServer::registerRoutes(httplib::Server& svr) {
                                    {"pass", s.beatmapMd5 == h.beatmapMd5}});
         consistency.push_back(json{{"check", "modeIsMania"},
                                    {"pass", s.beatmap.isMania()}});
-        consistency.push_back(json{{"check", "judgementCountsMatch"},
-                                   {"pass", countsMatch}});
+        // Cross-mode recalculation: the source file's declared counts belong
+        // to the original profile and must not be reconciled with the replayed
+        // result (option A: only the recalculated result is shown).
+        if (!converted) {
+            consistency.push_back(json{{"check", "judgementCountsMatch"},
+                                       {"pass", countsMatch}});
+        }
         consistency.push_back(json{{"check", "replayEndedNormally"},
                                    {"pass", s.match.replayEndedNormally}});
         // Official pp (docs/pp-sr-notes §2): official SR 档位按会话 mods 的
@@ -1878,12 +2213,20 @@ void ApiServer::registerRoutes(httplib::Server& svr) {
         // 当前 profile 实际分析的那个 match pass: 判定窗、整数化开关都取自它,
         // 便于前端/脚本核对 HR/EZ/DT/HT 是否真的进了 matcher。
         const MatchResult& rulesMatch = s.rulesScoreV2 ? s.matchV2 : s.match;
+        // 当前口径的算法重算分数 / 最大 Combo (切换口径后展示用):
+        // stable V1 = intScore, stable V2 = scoreV2, lazer = lazerScore。
+        const int64_t recomputedScore = s.rulesLazer
+            ? rulesMatch.sourceScore.lazerScore
+            : (s.rulesScoreV2
+                   ? static_cast<int64_t>(rulesMatch.sourceScore.scoreV2)
+                   : rulesMatch.sourceScore.intScore);
+        const int64_t recomputedCombo = rulesMatch.sourceScore.maxCombo;
         // lazer 数据通道 (Phase L1): scoreSource + lazer 声明值块。
         // countsSource=json → 尾块 statistics 六档; ushort → 头 6 个计数
         // 回退 (geki→perfect / katu→good, 标注近似)。acc 恒 305 口径
         // (lazer 官方显示为截断 2 位小数, 截断格式化由前端负责)。
         json lazerInfo = json(nullptr);
-        if (s.isLazer) {
+        if (s.isLazer && !converted) {
             LazerManiaCounts eff;
             if (s.lazerCountsFromJson) {
                 eff = s.lazerCounts;
@@ -1930,7 +2273,20 @@ void ApiServer::registerRoutes(httplib::Server& svr) {
             }
         }
         res.set_content(okResponse(json{
-            {"scoreSource", s.isLazer ? "lazer" : "stable"},
+            // scoreSource = active judgement profile; sourceMode = original
+            // file's game source. For native loads rulesLazer == isLazer.
+            {"scoreSource", s.rulesLazer ? "lazer" : "stable"},
+            {"sourceMode", s.isLazer ? "lazer" : "stable"},
+            {"recalculated", s.recalculated},
+            {"profileConverted", profileConverted},
+            {"recomputed", json{{"score", recomputedScore},
+                                {"maxCombo", recomputedCombo}}},
+            {"sourceRulesProfile", s.isLazer
+                ? json(nullptr)
+                : json(s.sourceRulesScoreV2 ? "v2" : "v1")},
+            {"lazerClassic", s.lazerClassic},
+            {"lazerSv2", s.hasLazerOptions ? s.lazerOptions.scoreV2 : false},
+            {"recalcSupport", recalcSupportJson(h)},
             {"lazer", lazerInfo},
             {"lazerMods", std::move(lazerModsJson)},
             {"countMode", stableMode ? "scorev1" : "scorev2"},
@@ -3434,7 +3790,7 @@ void ApiServer::registerRoutes(httplib::Server& svr) {
         }
         for (const char* key :
              {"scores", "dataR", "songs", "skin", "scoreSourceMode",
-              "lazerDir", "lazerSongs"}) {
+              "lazerDir", "lazerSongs", "language"}) {
             if (in.contains(key) && in[key].is_string())
                 existing[key] = in[key].get<std::string>();
             else if (in.contains(key) && in[key].is_null())

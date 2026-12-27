@@ -50,6 +50,7 @@
 #include "mania/lazer_matcher.h"
 
 #include "lazer/lazer_format.h"  // LazerManiaCounts / lazerAccuracy305Percent (L1 复用)
+#include "replay/osr_reader.h"
 
 #include <algorithm>
 #include <cmath>
@@ -103,6 +104,56 @@ LazerWindows lazerHitWindows(double od, double rate, bool hardRock, bool easy, b
     return w;
 }
 
+
+// ---- lazer mania 计分倍率 (ManiaScoreMultiplierCalculator, live score 口径) ----
+namespace {
+
+double lazerRateAdjustMultiplier(double speedChange) {
+    // (int)(speedChange * 10) / 10.0 —— C# 强转向零截断；值为正。
+    const double value = static_cast<double>(static_cast<int>(speedChange * 10.0)) / 10.0 - 1.0;
+    return speedChange >= 1.0 ? 1.0 + value / 5.0 : 0.6 + value;
+}
+
+double lazerModSpeedChange(const LazerMod& mod) {
+    const auto it = mod.settings.find("speed_change");
+    if (it == mod.settings.end()) return 0.75;
+    try {
+        return std::stod(it->second);
+    } catch (...) {
+        return 0.75;
+    }
+}
+
+}  // namespace
+
+double lazerManiaScoreMultiplier(const std::vector<LazerMod>& mods) {
+    double mult = 1.0;
+    for (const LazerMod& m : mods) {
+        const std::string& a = m.acronym;
+        if (a == "NF" || a == "EZ") mult *= 0.5;
+        else if (a == "HT" || a == "DC") mult *= lazerRateAdjustMultiplier(lazerModSpeedChange(m));
+        else if (a == "NR") mult *= 0.9;
+        else if (a == "DA") mult *= 0.5;
+        else if (a == "CS" || a == "HO") mult *= 0.9;
+        else if (a == "WU" || a == "WD" || a == "AS") mult *= 0.5;
+        else if (a == "1K" || a == "2K" || a == "3K" || a == "4K" || a == "5K" ||
+                 a == "6K" || a == "7K" || a == "8K" || a == "9K" || a == "10K")
+            mult *= 0.9;
+        // CL: classicMultiplier(Context.Score == null) == 1; DT/NC/HR/MR/... == 1.
+    }
+    return mult;
+}
+
+double lazerManiaScoreMultiplierFromStableMods(uint32_t stableMods) {
+    double mult = 1.0;
+    if (stableMods & kModNoFail) mult *= 0.5;
+    if (stableMods & kModEasy) mult *= 0.5;
+    if (stableMods & kModHalfTime) mult *= lazerRateAdjustMultiplier(0.75);
+    const uint32_t keyBits = kModKey1 | kModKey2 | kModKey3 | kModKey4 |
+                            kModKey5 | kModKey6 | kModKey7 | kModKey8 | kModKey9;
+    if (stableMods & keyBits) mult *= 0.9;
+    return mult;
+}
 namespace {
 
 constexpr int kNone = -1;  // ResultFor 的 None (超窗不受理)
@@ -160,6 +211,62 @@ struct LazerMatcherImpl {
 
     LazerMatchResult* out = nullptr;
 
+    // ---- lazer score/combo (ScoreProcessor + ManiaScoreProcessor 移植) ----
+    int64_t maxBasicCount = 0;      // notes + LN head/tail (accuracy-affecting results)
+    double maxComboPortion = 0.0;   // autoplay max combo portion
+    int64_t judgedBasicCount = 0;
+    double comboPortion = 0.0;
+    double accuracyBase = 0.0;
+    double accuracyMax = 0.0;
+    int combo = 0;
+    int maxCombo = 0;
+    double scoreMultiplier = 1.0;
+
+    static double comboFactor(int comboAfter) {
+        if (comboAfter <= 0) return 0.5;  // Math.Log(0,4) = -inf → Math.Max(0.5, -inf)
+        const double scaled = std::log(static_cast<double>(comboAfter)) / std::log(4.0);
+        const double cap = std::log(400.0) / std::log(4.0);
+        return std::min(std::max(0.5, scaled), cap);
+    }
+    static double accuracyBaseFor(HitResult r) {
+        switch (r) {
+            case HitResult::Perfect: return 305.0;
+            case HitResult::Great: return 300.0;
+            case HitResult::Good: return 200.0;
+            case HitResult::Ok: return 100.0;
+            case HitResult::Meh: return 50.0;
+            default: return 0.0;
+        }
+    }
+    static double comboBaseFor(HitResult r) {
+        switch (r) {
+            case HitResult::Perfect: return 300.0;  // getBaseComboScoreForResult
+            case HitResult::Great: return 300.0;
+            case HitResult::Good: return 200.0;
+            case HitResult::Ok: return 100.0;
+            case HitResult::Meh: return 50.0;
+            default: return 0.0;
+        }
+    }
+    void applyBasicResult(HitResult r) {
+        if (r == HitResult::Miss) combo = 0;
+        else ++combo;
+        maxCombo = std::max(maxCombo, combo);
+        ++judgedBasicCount;
+        accuracyMax += 305.0;  // Judgement.MaxResult = Perfect -> GetBaseScoreForResult = 305
+        accuracyBase += accuracyBaseFor(r);
+        comboPortion += comboBaseFor(r) * comboFactor(combo);
+    }
+    void applyBodyBreak() { combo = 0; }  // HoldNoteBody MinResult = ComboBreak
+    void setupScoring(double multiplier) {
+        maxBasicCount = 0;
+        for (const Unit& u : units) maxBasicCount += u.isHold ? 2 : 1;
+        maxComboPortion = 0.0;
+        for (int64_t k = 1; k <= maxBasicCount; ++k)
+            maxComboPortion += 300.0 * comboFactor(static_cast<int>(k));
+        scoreMultiplier = (std::isfinite(multiplier) && multiplier > 0.0) ? multiplier : 1.0;
+    }
+
     // ---- 判定落地 (events + counts) ----------------------------------------
 
     HitEvent makeEvent(const Unit& u, bool tail, HitResult res, int64_t t) const {
@@ -183,6 +290,7 @@ struct LazerMatcherImpl {
         const HitResult hr = asResult(res);
         out->counts.add(hr);
         out->match.events.push_back(makeEvent(u, false, hr, t));
+        applyBasicResult(hr);
         (void)force;
     }
 
@@ -193,11 +301,13 @@ struct LazerMatcherImpl {
         const HitResult hr = asResult(res);
         out->counts.add(hr);
         out->match.events.push_back(makeEvent(u, true, hr, t));
+        applyBasicResult(hr);
     }
 
     void judgeBody(Unit& u, bool hit) {
         u.bodyJudged = true;
         u.bodyHit = hit;
+        if (!hit) applyBodyBreak();
     }
 
     // [S15] DrawableHoldNote.OnPressed 的 AllJudged 门 = 父+头+尾+body; 父标记跟尾同步,
@@ -414,6 +524,8 @@ LazerMatchResult matchLazer(const std::vector<ManiaHitObject>& objects,
             impl.units[col[k]].nextInColumn = col[k + 1];
     }
 
+    impl.setupScoring(options.scoreMultiplier);
+
     // 逐帧 tick: press → release → update (见文件头「帧模型」)。
     // keyDownMask/keyUpMask 由 decodeReplayFrames 按上一帧掩码算好的上升/下降沿。
     for (const ReplayFrame& f : frames) {
@@ -460,6 +572,28 @@ LazerMatchResult matchLazer(const std::vector<ManiaHitObject>& objects,
     lc.fromJson = false;
     lc.valid = result.counts.judged() > 0;
     result.acc305 = lazerAccuracy305Percent(lc);
+
+    // lazer score / max combo (ManiaScoreProcessor + ScoreProcessor, live mod 口径)
+    const double accuracy =
+        impl.accuracyMax > 0.0 ? impl.accuracyBase / impl.accuracyMax : 1.0;
+    const double comboProgress =
+        impl.maxComboPortion > 0.0 ? impl.comboPortion / impl.maxComboPortion : 1.0;
+    const double accuracyProgress =
+        impl.maxBasicCount > 0
+            ? static_cast<double>(impl.judgedBasicCount) /
+                  static_cast<double>(impl.maxBasicCount)
+            : 1.0;
+    const double raw =
+        150000.0 * comboProgress +
+        850000.0 * std::pow(accuracy, 2.0 + 2.0 * accuracy) * accuracyProgress;
+    const int64_t withoutMods = static_cast<int64_t>(std::nearbyint(raw));
+    const int64_t total =
+        static_cast<int64_t>(std::nearbyint(
+            static_cast<double>(withoutMods) * impl.scoreMultiplier));
+    result.match.sourceScore.maxCombo = impl.maxCombo;
+    result.match.sourceScore.currentCombo = impl.combo;
+    result.match.sourceScore.lazerScoreWithoutMods = withoutMods;
+    result.match.sourceScore.lazerScore = total;
     return result;
 }
 

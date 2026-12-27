@@ -1,4 +1,5 @@
 #include "http/api_server.h"
+#include "update/update.h"
 #include "webview/webview2_shell.h"
 
 #include <windows.h>
@@ -7,6 +8,7 @@
 
 #include <cstdio>
 #include <cstring>
+#include <cwchar>
 #include <filesystem>
 #include <string>
 #include <thread>
@@ -27,6 +29,12 @@ namespace fs = std::filesystem;
 struct LaunchOptions {
     bool headless = false;
     int port = 0;  // 0 = pick an ephemeral free port
+    // --apply-update helper mode (spawned by the previous app instance):
+    bool applyUpdate = false;
+    unsigned long parentPid = 0;
+    std::wstring installDir;
+    std::wstring stagedDir;
+    std::wstring applyVersion;
 };
 
 LaunchOptions parseArgs(int argc, wchar_t** argv) {
@@ -37,6 +45,13 @@ LaunchOptions parseArgs(int argc, wchar_t** argv) {
             options.headless = true;
         } else if (wcscmp(arg, L"--port") == 0 && i + 1 < argc) {
             options.port = static_cast<int>(_wtoi(argv[++i]));
+        } else if (wcscmp(arg, L"--apply-update") == 0 && i + 4 < argc) {
+            options.applyUpdate = true;
+            options.parentPid = static_cast<unsigned long>(wcstoul(argv[i + 1], nullptr, 10));
+            options.installDir = argv[i + 2];
+            options.stagedDir = argv[i + 3];
+            options.applyVersion = argv[i + 4];
+            i += 4;
         }
     }
     return options;
@@ -144,14 +159,31 @@ void preferDiscreteGpu() {
 }  // namespace
 
 int wWinMain(HINSTANCE instance, HINSTANCE, LPWSTR, int) {
-    preferDiscreteGpu();
-    // COM is required on the UI thread for the WebView2 loader (and native
-    // file dialogs run on their own request threads with per-call init).
-    ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     int argc = 0;
     wchar_t** argv = ::CommandLineToArgvW(::GetCommandLineW(), &argc);
     LaunchOptions options =
         argv ? parseArgs(argc, argv) : LaunchOptions{};
+
+    // Update helper mode: no GPU preference, COM, server or window. Waits for
+    // the old process to exit, replaces exe + frontend/dist and relaunches.
+    if (options.applyUpdate) {
+        const std::string version(options.applyVersion.begin(),
+                                  options.applyVersion.end());
+        const int rc = mra::update::runUpdateHelper(
+            options.parentPid, std::filesystem::path(options.installDir),
+            std::filesystem::path(options.stagedDir), version);
+        if (argv) ::LocalFree(argv);
+        return rc;
+    }
+
+    // Best-effort cleanup of a previous update's *.old backups / staging dirs.
+    mra::update::cleanupUpdateLeftovers(
+        std::filesystem::path(exeDirectory()));
+
+    preferDiscreteGpu();
+    // COM is required on the UI thread for the WebView2 loader (and native
+    // file dialogs run on their own request threads with per-call init).
+    ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
 
     mra::ApiServer server;
     server.setAssetProvider(

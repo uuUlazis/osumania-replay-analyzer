@@ -19,6 +19,7 @@ import {
   type ManiaSkin,
 } from "../render/maniaSkin";
 import type { ManiaObject } from "../models/types";
+import { useT } from "../i18n";
 
 // KeyCoop mod (1<<25): 无 ini SplitStages 时强制拆分舞台 (A1 R2.4)
 const KEY_MOD_COOP = 1 << 25;
@@ -31,6 +32,7 @@ interface Props {
 }
 
 export default function ReplayPreview({ brickDefault = false }: Props) {
+  const tr = useT();
   const snap = useSyncExternalStore(sessionStore.subscribe, sessionStore.get);
   // 皮肤经 ref 桥接给 rAF 循环 (循环仅会话级重建)
   const skinRef = useRef<ManiaSkin | null>(null);
@@ -154,7 +156,7 @@ export default function ReplayPreview({ brickDefault = false }: Props) {
       {snap.sessionId && !skin && (
         <div className="preview-loading">
           <div className="preview-spinner" />
-          正在载入皮肤…
+          {tr("正在载入皮肤…")}
         </div>
       )}
     </div>

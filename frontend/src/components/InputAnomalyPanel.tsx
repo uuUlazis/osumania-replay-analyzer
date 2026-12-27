@@ -7,6 +7,7 @@ import { api } from "../api/client";
 import { sessionStore } from "../app/sessionStore";
 import { playerStore } from "../app/playerStore";
 import type { InputAnomalyResponse, InputAnomalyRow } from "../models/types";
+import { useT, t as translate } from "../i18n";
 
 interface Props {
   open: boolean;
@@ -54,8 +55,8 @@ function fmtSignedMs(ms: number): string {
 }
 
 function typeLabel(t: InputAnomalyRow["type"]): string {
-  if (t === "rewind") return "时间回退";
-  return t === "disconnect" ? "断触" : "连击";
+  if (t === "rewind") return translate("时间回退");
+  return t === "disconnect" ? translate("断触") : translate("连击");
 }
 
 function defaultPos(): { x: number; y: number } {
@@ -70,6 +71,7 @@ export default function InputAnomalyPanel({
   onThresholdChange,
   onClose,
 }: Props) {
+  const t = useT();
   const snap = useSyncExternalStore(sessionStore.subscribe, sessionStore.get);
   const sid = snap.sessionId;
   const frameCount = snap.frames.length;
@@ -248,7 +250,7 @@ export default function InputAnomalyPanel({
       ref={panelRef}
       style={{ left: pos.x, top: pos.y }}
       role="dialog"
-      aria-label="异常输入"
+      aria-label={t("异常输入")}
     >
       <div
         className="ia-title"
@@ -259,17 +261,17 @@ export default function InputAnomalyPanel({
         onLostPointerCapture={() => {
           dragRef.current = null;
         }}
-        title="拖动标题栏移动 (限制在窗口内)"
+        title={t("拖动标题栏移动 (限制在窗口内)")}
       >
-        <h2>异常输入</h2>
-        <span className="ia-sub">单列内输入过密 / 时间回退</span>
-        <button className="btn ia-close" onClick={onClose} title="关闭 (Esc)">
+        <h2>{t("异常输入")}</h2>
+        <span className="ia-sub">{t("单列内输入过密 / 时间回退")}</span>
+        <button className="btn ia-close" onClick={onClose} title={t("关闭 (Esc)")}>
           ✕
         </button>
       </div>
       <div className="ia-controls">
         <label className="ia-label" htmlFor="ia-threshold">
-          阈值
+          {t("阈值")}
         </label>
         <input
           id="ia-threshold"
@@ -286,7 +288,7 @@ export default function InputAnomalyPanel({
           onKeyDown={(e) => {
             if (e.key === "Enter") commitThreshold();
           }}
-          title="相邻两次输入事件间隔 ≤ 阈值 (ms); 同种事件=连击, 异种事件=断触; 整数 0..100"
+          title={t("相邻两次输入事件间隔 ≤ 阈值 (ms); 同种事件=连击, 异种事件=断触; 整数 0..100")}
         />
         <span className="ia-unit">ms</span>
         <button
@@ -295,40 +297,45 @@ export default function InputAnomalyPanel({
           onClick={() => void runSearch()}
           title={
             !sid
-              ? "需要先载入分析"
+              ? t("需要先载入分析")
               : frameCount === 0
-                ? "当前会话无回放帧数据"
-                : "按当前阈值检索 (改阈值后需重新检索)"
+                ? t("当前会话无回放帧数据")
+                : t("按当前阈值检索 (改阈值后需重新检索)")
           }
         >
-          {busy ? "检索中…" : "检索"}
+          {busy ? t("检索中…") : t("检索")}
         </button>
       </div>
       {stale ? (
-        <div className="ia-warn">阈值已修改，请重新检索</div>
+        <div className="ia-warn">{t("阈值已修改，请重新检索")}</div>
       ) : null}
       {sid === null ? (
-        <div className="ia-note">无会话：请先载入分析</div>
+        <div className="ia-note">{t("无会话：请先载入分析")}</div>
       ) : frameCount === 0 ? (
-        <div className="ia-note">无回放帧数据，无法检索输入异常</div>
+        <div className="ia-note">{t("无回放帧数据，无法检索输入异常")}</div>
       ) : error ? (
-        <div className="ia-error">检索失败: {error}</div>
+        <div className="ia-error">{t("检索失败: {error}", { error })}</div>
       ) : data === null ? (
-        <div className="ia-note">{busy ? "检索中…" : "点击「检索」开始"}</div>
+        <div className="ia-note">{busy ? t("检索中…") : t("点击「检索」开始")}</div>
       ) : (
         <>
           <div className="ia-stat">
-            共 {total} 条（连击 {rapidCount} · 断触 {disconnectCount} · 时间回退 {rewindCount}）
+            {t("共 {total} 条（连击 {rapid} · 断触 {disconnect} · 时间回退 {rewind}）", {
+              total,
+              rapid: rapidCount,
+              disconnect: disconnectCount,
+              rewind: rewindCount,
+            })}
           </div>
           {total === 0 ? (
-            <div className="ia-note">未发现异常（≤ {data.threshold} ms）</div>
+            <div className="ia-note">{t("未发现异常（≤ {threshold} ms）", { threshold: data.threshold })}</div>
           ) : (
             <>
               <div className="ia-row ia-head">
-                <span>列</span>
-                <span>间隔</span>
-                <span>第一次事件</span>
-                <span>类型</span>
+                <span>{t("列")}</span>
+                <span>{t("间隔")}</span>
+                <span>{t("第一次事件")}</span>
+                <span>{t("类型")}</span>
               </div>
               <div
                 className="ia-list"
@@ -348,12 +355,12 @@ export default function InputAnomalyPanel({
                           style={{ height: ROW_H }}
                           onClick={() => jumpTo(row, idx)}
                           title={
-                            "跳转到 " +
-                            fmtClockMs(row.firstEventMs) +
-                            " 并暂停预览"
+                            t("跳转到 {time} 并暂停预览", {
+                              time: fmtClockMs(row.firstEventMs),
+                            })
                           }
                         >
-                          <span className="ia-col">列 {row.column + 1}</span>
+                          <span className="ia-col">{t("列 {n}", { n: row.column + 1 })}</span>
                           <span
                             className={
                               "ia-int" + (row.intervalMs < 0 ? " neg" : "")

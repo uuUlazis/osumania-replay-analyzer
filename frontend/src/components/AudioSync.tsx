@@ -4,6 +4,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { playerStore } from "../app/playerStore";
 import { PreciseAudioPlayer } from "../audio/precisePlayer";
+import { useT } from "../i18n";
 
 // Preview and audio may disagree up to this much before the loop issues one
 // exact sample seek (a BufferSource restart — no demuxer, no byte mapping).
@@ -23,6 +24,7 @@ function audioSecToBeatmapMs(sec: number, tb: number): number {
 }
 
 export default function AudioSync() {
+  const t = useT();
   const player = useSyncExternalStore(playerStore.subscribe, playerStore.get);
   const playerRef = useRef<PreciseAudioPlayer | null>(null);
   const [ready, setReady] = useState(false);
@@ -119,7 +121,7 @@ export default function AudioSync() {
   }, [player.rate, ready]);
 
   if (failed) {
-    return <div className="audio-error">音频解码失败，预览无声音</div>;
+    return <div className="audio-error">{t("音频解码失败，预览无声音")}</div>;
   }
   return null;
 }

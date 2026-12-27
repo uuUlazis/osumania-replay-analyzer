@@ -24,10 +24,23 @@ body {
 .app { display: flex; flex-direction: column; height: 100%; }
 
 .topbar {
-  display: flex; align-items: center; gap: 12px;
+  display: flex; align-items: center; gap: 12px; row-gap: 6px;
+  flex-wrap: wrap;
   padding: 8px 16px;
   background: var(--bg-panel);
   border-bottom: 1px solid var(--border);
+}
+/* 顶栏标题旁的版本号 + 检查更新入口 */
+.app-version-group {
+  display: flex; align-items: center; gap: 8px;
+  flex: 0 0 auto; white-space: nowrap;
+}
+.app-version {
+  color: var(--text-dim); font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.update-check-btn {
+  padding: 4px 10px; font-size: 12px; white-space: nowrap;
 }
 .topbar h1 { font-size: 16px; margin: 0 16px 0 0; font-weight: 600; }
 .topbar .spacer { flex: 1; }
@@ -44,14 +57,29 @@ body {
   display: flex; gap: 8px; align-items: center;
   padding: 3px 0;
 }
-/* 文件/目录选择按钮统一宽度, 避免不同标签长度造成左侧按钮参差 */
+/* 文件/目录选择按钮统一宽度, 避免不同标签长度造成左侧按钮参差。
+   中文最长的「Data\\r 已自动找到」「Songs 已自动找到」约 105px, 需留出
+   左右内边距后仍能容纳, 否则文本会溢出内容区并退化为偏左对齐。 */
 .loader-panel .btn.pick-btn {
-  flex: 0 0 104px;
-  width: 104px;
+  flex: 0 0 128px;
+  width: 128px;
   padding-left: 8px;
   padding-right: 8px;
   white-space: nowrap;
   text-align: center;
+}
+/* 英文标签较长: 加宽到 136px 并收紧左右内边距, 让 "selected" /
+   "auto-detected" 等状态文案完整显示并保持居中; 两列行内的操作按钮保持单行。 */
+html[lang="en"] .loader-panel .btn.pick-btn {
+  flex: 0 0 136px;
+  width: 136px;
+  padding-left: 4px;
+  padding-right: 4px;
+}
+html[lang="en"] .loader-panel .pick-row.half2 .half > .btn:not(.pick-btn) {
+  padding-left: 9px;
+  padding-right: 9px;
+  white-space: nowrap;
 }
 /* two-column rows: right column's left edge aligned across rows */
 .loader-panel .pick-row.half2 {
@@ -122,6 +150,34 @@ body {
 }
 .stat .label { color: var(--text-dim); font-size: 11px; }
 .stat .value { font-size: 16px; font-weight: 600; }
+/* 总览 ACC 栏: 数值在左, v1/v2 (stable) 或 无CL/CL (lazer) 口径开关在右 */
+.stat.acc-stat { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.acc-main { min-width: 0; }
+.rules-switch {
+  display: inline-flex;
+  flex-shrink: 0;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  overflow: hidden;
+}
+.rules-switch-btn {
+  background: var(--bg-panel);
+  border: 0;
+  color: var(--text-dim);
+  padding: 2px 7px;
+  font-size: 11px;
+  line-height: 1.4;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.rules-switch-btn + .rules-switch-btn { border-left: 1px solid var(--border); }
+.rules-switch-btn:hover:not(:disabled):not(.active) { color: var(--accent); }
+.rules-switch-btn.active { background: var(--accent-dim); color: var(--text); }
+.rules-switch-btn:disabled { opacity: 0.5; cursor: default; }
+/* 总览 mods 的 V2 / CL 标记: 激活蓝, 原始带但当前关闭灰, 派生追加蓝 50% */
+.mods-v2, .mods-cl { color: #57c8ff; }
+.mods-v2-dim, .mods-cl-dim { color: #6b7183; }
+.mods-v2-derived, .mods-cl-derived { color: #57c8ff; opacity: 0.5; }
 
 table.hits {
   width: 100%; border-collapse: collapse; font-size: 12px;
@@ -256,6 +312,14 @@ input[type="range"].scrub { flex: 1; accent-color: var(--accent); }
   text-align: right;
   font-variant-numeric: tabular-nums;
 }
+/* 音量百分比紧贴自身滑条的右端; 值列宽度保持不变, 其他控件位置不动,
+   落速控件仍作为最后一项贴底栏右缘。 */
+.volume-ctl .speed-value { text-align: left; }
+/* 英文的 Scroll Speed 标签比中文长; 英文界面下略缩落速值列并把整组
+   左移到音量值列右侧的空档内, 避免 2560×1440@150% 之类的窄窗口溢出。
+   只作用于英文, 中文布局不变; 落速组仍贴底栏右缘。 */
+html[lang="en"] .scroll-ctl { margin-left: -54px; }
+html[lang="en"] .scroll-ctl .speed-value { min-width: 76px; }
 
 /* Local scores.db browser */
 .score-panel h2 {
@@ -464,6 +528,88 @@ input[type="range"].scrub { flex: 1; accent-color: var(--accent); }
   font-size: 12px;
   color: var(--dim, #9aa0b4);
 }
+/* ---- 跨模式重算确认窗 (stable <-> lazer) ---- */
+.recalc-modal {
+  width: min(560px, 92vw);
+  max-height: 86vh;
+  overflow-y: auto;
+}
+.recalc-close {
+  margin-left: auto;
+  padding: 2px 6px;
+  background: transparent;
+  border: 0;
+  border-radius: 4px;
+  color: var(--text-dim, #9aa0b4);
+  font-size: 20px;
+  line-height: 1;
+  cursor: pointer;
+}
+.recalc-close:hover { color: var(--text, #e8eaf2); background: rgba(255, 255, 255, 0.08); }
+.recalc-question {
+  font-size: 13px;
+  line-height: 1.55;
+}
+.recalc-rules {
+  margin: 2px 0 0;
+  padding: 0;
+  border: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.recalc-rules legend {
+  margin-bottom: 4px;
+  padding: 0;
+  color: var(--text-dim, #9aa0b4);
+  font-size: 12px;
+}
+.recalc-rules label {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  font-size: 13px;
+  line-height: 1.45;
+  cursor: pointer;
+}
+.recalc-rules input { accent-color: var(--accent); margin: 2px 0 0; }
+.recalc-note {
+  color: var(--text-dim, #9aa0b4);
+  font-size: 12px;
+  line-height: 1.55;
+}
+.recalc-issues {
+  margin: 2px 0;
+  padding-left: 20px;
+  font-size: 13px;
+  line-height: 1.6;
+}
+.recalc-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+}
+/* 总览: 重算后的原始来源/口径标注 */
+.recalc-provenance {
+  margin: -4px 0 8px;
+  padding-left: 7px;
+  border-left: 2px solid var(--accent-dim, #2c5a78);
+  color: var(--text-dim, #9aa0b4);
+  font-size: 12px;
+  line-height: 1.45;
+}
+/* lazer 回放按 stable 口径重算: 高亮提示算法值与 stable 结算界面的口径差异 */
+.recalc-warning {
+  padding: 6px 8px;
+  border-left: 3px solid #d9a441;
+  border-radius: 4px;
+  background: rgba(217, 164, 65, 0.13);
+  color: #ffd98a;
+  font-size: 12px;
+  line-height: 1.55;
+}
+.recalc-warning-summary { margin: -2px 0 8px; }
 .ellip {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -828,4 +974,70 @@ input[type="range"].scrub { flex: 1; accent-color: var(--accent); }
 .anomaly-entry {
   margin-left: auto;
   min-width: 130px;
+}
+
+/* ---- 应用内更新弹窗 (结构同 recalc-modal) ---- */
+.update-modal {
+  width: min(600px, 92vw);
+  max-height: 86vh;
+  overflow-y: auto;
+}
+.update-modal .recalc-close:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+.update-modal .recalc-close:disabled:hover {
+  color: var(--text-dim, #9aa0b4);
+  background: transparent;
+}
+.update-lead {
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.45;
+}
+.update-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  color: var(--text-dim, #9aa0b4);
+  font-size: 12px;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+}
+.update-notes-label {
+  color: var(--text-dim, #9aa0b4);
+  font-size: 12px;
+  margin-top: 2px;
+}
+.update-notes {
+  max-height: 220px;
+  overflow-y: auto;
+  padding: 8px 10px;
+  background: #171920;
+  border: 1px solid var(--border, #333);
+  border-radius: 4px;
+  font-size: 12px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.update-progress {
+  font-size: 13px;
+  line-height: 1.55;
+  padding: 2px 0;
+}
+.update-note {
+  color: var(--text-dim, #9aa0b4);
+  font-size: 12px;
+  line-height: 1.55;
+}
+.update-error {
+  padding: 6px 8px;
+  border-left: 3px solid var(--danger, #e34a4a);
+  border-radius: 4px;
+  background: rgba(227, 74, 74, 0.12);
+  color: #ffb3b3;
+  font-size: 12px;
+  line-height: 1.55;
+  white-space: pre-wrap;
 }

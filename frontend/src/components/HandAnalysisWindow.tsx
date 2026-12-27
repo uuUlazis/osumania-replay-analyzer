@@ -5,6 +5,7 @@ import { api } from "../api/client";
 import { sessionStore } from "../app/sessionStore";
 import { fmtTime } from "./AnalysisSummary";
 import type { HandAnalysisResponse, HandSideStats } from "../models/types";
+import { useT } from "../i18n";
 
 // scope = { startMs, endMs } → 选段; scope = {} → 全局; null → 关闭
 export interface HandScope {
@@ -32,6 +33,7 @@ function fmtSigned3(ms: number): string {
 }
 
 function SideColumn({ title, side }: { title: string; side: HandSideStats }) {
+  const t = useT();
   return (
     <div className="hand-col">
       <div className="hand-col-title">{title}</div>
@@ -48,13 +50,13 @@ function SideColumn({ title, side }: { title: string; side: HandSideStats }) {
         <span className="hand-value">{side.acc.toFixed(2)}%</span>
       </div>
       <div className="hand-row">
-        <span className="hand-label">平均偏差</span>
+        <span className="hand-label">{t("平均偏差")}</span>
         <span className="hand-value">
           {side.hasMean ? fmtSigned3(side.meanMs) : "-"}
         </span>
       </div>
       <div className="hand-row">
-        <span className="hand-label">偏差</span>
+        <span className="hand-label">{t("偏差")}</span>
         <span className="hand-value">
           {side.hasEarly ? fmtSigned3(side.earlyMeanMs) : "-"}
           <span className="hand-dev-gap" />
@@ -62,7 +64,7 @@ function SideColumn({ title, side }: { title: string; side: HandSideStats }) {
         </span>
       </div>
       <div className="hand-row">
-        <span className="hand-label">note数</span>
+        <span className="hand-label">{t("note数")}</span>
         <span className="hand-value">{side.n}</span>
       </div>
     </div>
@@ -70,6 +72,7 @@ function SideColumn({ title, side }: { title: string; side: HandSideStats }) {
 }
 
 export default function HandAnalysisWindow({ scope, onClose }: Props) {
+  const t = useT();
   const sid = useSyncExternalStore(sessionStore.subscribe, sessionStore.get).sessionId;
   const [data, setData] = useState<HandAnalysisResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -141,13 +144,16 @@ export default function HandAnalysisWindow({ scope, onClose }: Props) {
     <div className="score-modal-backdrop">
       <div className="score-modal hand-modal">
         <div className="score-modal-head">
-          <h2>左右手分析</h2>
+          <h2>{t("左右手分析")}</h2>
           <span className="hand-subtitle">
             {isSegment && scope.startMs != null && scope.endMs != null
-              ? `选段 ${fmtTime(scope.startMs)}–${fmtTime(scope.endMs)}`
-              : "全局"}
+              ? t("选段 {start}–{end}", {
+                  start: fmtTime(scope.startMs),
+                  end: fmtTime(scope.endMs),
+                })
+              : t("全局")}
           </span>
-          <button className="btn hand-close" onClick={onClose} title="关闭 (Esc)">
+          <button className="btn hand-close" onClick={onClose} title={t("关闭 (Esc)")}>
             ✕
           </button>
         </div>
@@ -156,20 +162,20 @@ export default function HandAnalysisWindow({ scope, onClose }: Props) {
             <button
               type="button"
               className={"hand-switch" + (centerToLeft ? " on-left" : " on-right")}
-              title="切换中键归属 (写入 last_state)"
+              title={t("切换中键归属 (写入 last_state)")}
               onClick={() => toggleCenter(!centerToLeft)}
             >
               <span className="hand-switch-knob" />
             </button>
-            <span className="hand-switch-text">中键归{centerToLeft ? "左" : "右"}</span>
+            <span className="hand-switch-text">{centerToLeft ? t("中键归左") : t("中键归右")}</span>
           </div>
         )}
-        {busy && <div className="hand-loading">分析中…</div>}
-        {error && <div className="hand-error">请求失败: {error}</div>}
+        {busy && <div className="hand-loading">{t("分析中…")}</div>}
+        {error && <div className="hand-error">{t("请求失败:")} {error}</div>}
         {!busy && !error && data && (
           <div className="hand-columns">
-            <SideColumn title="左手" side={data.left} />
-            <SideColumn title="右手" side={data.right} />
+            <SideColumn title={t("左手")} side={data.left} />
+            <SideColumn title={t("右手")} side={data.right} />
           </div>
         )}
       </div>

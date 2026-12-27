@@ -1,5 +1,7 @@
 #include "mania/score_record.h"
 
+#include "mania/judgement.h"
+
 #include <algorithm>
 
 namespace mra {
@@ -82,6 +84,14 @@ int32_t JudgmentRecord::scoreValue() const {
         case 1024: return 300;
         case 8192: return 100;
         case 16384: return 500;
+        // mania judgement flags: spec 03 Q1 left the IL default (0) unresolved;
+        // use the mania V2 judgement weights here so StableV2 totalScore is a
+        // usable number (ScoreV2 processor only; V1 path never calls this).
+        case judgment_flag::kMax: return 300;
+        case judgment_flag::k300: return 300;
+        case judgment_flag::k200: return 200;
+        case judgment_flag::k100: return 100;
+        case judgment_flag::k50: return 50;
         default: return 0;
     }
 }

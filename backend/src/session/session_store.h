@@ -6,6 +6,7 @@
 #include "lazer/lazer_format.h"
 #include "mania/analysis.h"
 #include "mania/hit_matcher.h"
+#include "mania/lazer_matcher.h"
 #include "replay/osr_reader.h"
 #include "replay/replay_frames.h"
 
@@ -45,6 +46,24 @@ struct ReplaySession {
     // Which rules pass powers summary/holds/segments (acc-semantics §0.1:
     // 同一局全链路同口径). true = ScoreV2 (matchV2), false = V1 (match).
     bool rulesScoreV2 = false;
+    // Active judgement profile after load or cross-mode recalculation:
+    // initially == isLazer; rulesLazer=true means the lazer engine produced
+    // the current match/analysis. recalculated=true once /recalculate was
+    // applied (declared counts are then no longer reconciled in /summary).
+    bool rulesLazer = false;
+    bool recalculated = false;
+    // Original stable ScoreV1/V2 profile detected at load (source identity;
+    // preserved across recalculations). Only meaningful for stable sources.
+    bool sourceRulesScoreV2 = false;
+    // Lazer Classic (CL) state: current engine flag and the original tail-mod
+    // presence (source identity, used for provenance / mods styling).
+    bool lazerClassic = false;
+    bool sourceLazerClassic = false;
+    // Effective lazer engine options from the latest lazer pass, so the CL
+    // profile can be toggled without re-applying beatmap transforms or losing
+    // DA/NR/rate/SV2 settings. hasLazerOptions=false before any lazer pass.
+    bool hasLazerOptions = false;
+    LazerMatchOptions lazerOptions;
     // ---- lazer 数据通道 (Phase L1): 声明值层 (判定引擎仍为 stable 口径,
     // lazer 局由前端标注「stable 判定引擎不适用」) ----
     bool isLazer = false;              // gameVersion >= kFirstLazerVersion
@@ -70,6 +89,9 @@ class SessionStore {
     std::string create(ReplaySession session);
     bool get(const std::string& id, ReplaySession& out) const;
     bool erase(const std::string& id);
+    // Replaces an existing session (id/insertSeq preserved). Used by the
+    // cross-mode recalculation endpoint after computing a new analysis.
+    bool replace(const std::string& id, ReplaySession session);
     std::vector<std::pair<std::string, std::string>> list() const;  // id -> title
 
     void addSegment(const std::string& id, ReplaySegment seg);

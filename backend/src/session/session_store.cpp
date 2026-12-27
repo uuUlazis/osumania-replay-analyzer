@@ -67,6 +67,16 @@ bool SessionStore::erase(const std::string& id) {
     return sessions_.erase(id) > 0;
 }
 
+bool SessionStore::replace(const std::string& id, ReplaySession session) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto it = sessions_.find(id);
+    if (it == sessions_.end()) return false;
+    session.id = it->second.id;
+    session.insertSeq = it->second.insertSeq;
+    it->second = std::move(session);
+    return true;
+}
+
 std::vector<std::pair<std::string, std::string>> SessionStore::list() const {
     std::lock_guard<std::mutex> lock(mutex_);
     std::vector<std::pair<std::string, std::string>> out;
